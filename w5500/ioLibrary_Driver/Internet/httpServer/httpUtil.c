@@ -207,7 +207,9 @@ BOOL get_or_set_item_f_enum_files_proc(int index, char * name, unsigned long siz
 BOOL external_flash_get_or_set_item_fun(int index, char * file_name,  unsigned long file_size, void * param)
 {
 	strcat_s(get_or_set_item_buf, sizeof(get_or_set_item_buf), file_name);
-	strcat_s(get_or_set_item_buf, sizeof(get_or_set_item_buf), "<br>");
+	strcat_s(get_or_set_item_buf, sizeof(get_or_set_item_buf), " [");
+	strcat_s(get_or_set_item_buf, sizeof(get_or_set_item_buf), ull2str((file_size + 1023) / 1024));
+	strcat_s(get_or_set_item_buf, sizeof(get_or_set_item_buf), " КБ]<br>");
 	return FALSE;
 }
 

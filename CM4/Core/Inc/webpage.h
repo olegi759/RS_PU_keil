@@ -128,7 +128,7 @@ CRLF""\
 "	return res;"CRLF""\
 "}"CRLF""\
 CRLF""\
-"function SendRequest(r_method, r_path, r_args)"CRLF""\
+"function SendRequest(r_method, r_path, r_args, r_callback)"CRLF""\
 "{"CRLF""\
 "    var Request = false;"CRLF""\
 "    if (window.XMLHttpRequest){"CRLF""\
@@ -152,6 +152,7 @@ CRLF""\
 "				if (key == 'result') alert(value);"CRLF""\
 "				else { SetValById(key, value);  if ((key == '"KEY_LINES_COUNT"') && (typeof OnLinesCount === 'function')) { OnLinesCount(value); }  }"CRLF""\
 "			});"CRLF""\
+"			if (typeof r_callback === 'function') r_callback();"CRLF""\
 CRLF""\
  "       }"CRLF""\
  "   }"CRLF""\
@@ -1233,11 +1234,35 @@ CRLF""\
 "<h3>Режим работы</h3>"CRLF""\
 "<script type='text/javascript'>"CRLF""\
 "	function fire_update()  {"CRLF""\
-"		SendRequest('GET', '"CGI_SCRIPT_MODE"', GetIDsVals('#fire_uo', true) + '&' + GetIDsVals('#mode_fire_other input,#mode_fire_lines tr[class=bitfield]', false));"CRLF""\
+"		SendRequest('GET', '"CGI_SCRIPT_MODE"', GetIDsVals('#fire_uo', true) + '&' + GetIDsVals('#mode_fire_other input,#mode_fire_other select,#mode_fire_lines tr[class=bitfield]', false));"CRLF""\
+"	}"CRLF""\
+"	function fill_file_list(id)  {"CRLF""\
+"		var sel = document.getElementById(id);"CRLF""\
+"		if (!sel) return;"CRLF""\
+"		var list = document.getElementById('local_files');"CRLF""\
+"		var links = list ? list.getElementsByTagName('a') : [];"CRLF""\
+"		var prev = sel.value;"CRLF""\
+"		sel.options.length = 0;"CRLF""\
+"		sel.options[sel.options.length] = new Option('--- выберите файл ---', '');"CRLF""\
+"		for (var i = 0; i < links.length; i++) {"CRLF""\
+"			var name = links[i].textContent || links[i].innerText;"CRLF""\
+"			if (name.length < 5) continue;"CRLF""\
+"			if (name.substring(name.length - 5).toLowerCase() != '.opus') continue;"CRLF""\
+"			sel.options[sel.options.length] = new Option(name, name);"CRLF""\
+"		}"CRLF""\
+"		sel.value = prev;"CRLF""\
+"		if (sel.selectedIndex < 0) sel.selectedIndex = 0;"CRLF""\
+"	}"CRLF""\
+"	function load_file_list()  {"CRLF""\
+"		SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', 'local_files', function() {"CRLF""\
+"			fill_file_list('fire_file');"CRLF""\
+"			fill_file_list('sound_file');"CRLF""\
+"			fire_update();"CRLF""\
+"			SendRequest('GET', '"CGI_SCRIPT_MODE"', '"KEY_LINES_COUNT"&mchs_lines&' + GetIDsVals('#sound_lines,#mode_sound_src select,#mode_sound_src input,#manual_cycle,#fire_cycle,#mode_manual input', false));"CRLF""\
+"		});"CRLF""\
 "	}"CRLF""\
 "	window.onload = function(){"CRLF""\
-"		fire_update();"CRLF""\
-"		SendRequest('GET', '"CGI_SCRIPT_MODE"', '"KEY_LINES_COUNT"&mchs_lines&' + GetIDsVals('#sound_lines,#mode_sound_src select,#mode_sound_src input,#manual_cycle,#fire_cycle,#mode_manual input', false));"CRLF""\
+"		load_file_list();"CRLF""\
 "  };"CRLF""\
 "	function OnLinesCount(count) {"CRLF""\
 "		for (let i = count; i <= 24; i++) {"CRLF""\
@@ -1248,6 +1273,7 @@ CRLF""\
 "		}"CRLF""\
 "	}"CRLF""\
 "</script>"CRLF""\
+"<span id='local_files' style='display:none;'></span>"CRLF""\
 "<input id='"KEY_LINES_COUNT"' type='hidden'>"CRLF""\
 "<h4>Режим Ручной ПУСК</h4>"CRLF""\
 "<table id='mode_manual'>"CRLF""\
@@ -1289,7 +1315,7 @@ CRLF""\
 "		<td style='text-align:left;'>Кол-во повторов</td><td><input id='fire_repeat'></td>"CRLF""\
 "	</tr>"CRLF""\
 "	<tr>"CRLF""\
-"		<td style='text-align:left;'>Файл</td><td><input id='fire_file'></td>"CRLF""\
+"		<td style='text-align:left;'>Файл</td><td><select id='fire_file'></select></td>"CRLF""\
 "	</tr>"CRLF""\
 "</table>"CRLF""\
 "<br>"CRLF""\
@@ -1971,7 +1997,7 @@ CRLF""\
 "	</tr>"CRLF""\
 "</table>"CRLF""\
 "<br>"CRLF""\
-"<input type='button' value='Сохранить' onclick=\"SendRequest('POST', '"CGI_SCRIPT_MODE"', GetIDsVals('#fire_uo', true) + '&' + GetIDsVals('#mode_fire_other input, #mode_fire_lines tr[class=bitfield], #fire_cycle', true));\">"CRLF""\
+"<input type='button' value='Сохранить' onclick=\"SendRequest('POST', '"CGI_SCRIPT_MODE"', GetIDsVals('#fire_uo', true) + '&' + GetIDsVals('#mode_fire_other input, #mode_fire_other select, #mode_fire_lines tr[class=bitfield], #fire_cycle', true));\">"CRLF""\
 "<br>"CRLF""\
 CRLF""\
 "<h4>Режим МЧС</h4>"CRLF""\
@@ -2047,7 +2073,7 @@ CRLF""\
 "		</td>"CRLF""\
 "	</tr>"CRLF""\
 "	<tr>"CRLF""\
-"		<td style='text-align:left;'>Файл</td><td><input id='sound_file'></td>"CRLF""\
+"		<td style='text-align:left;'>Файл</td><td><select id='sound_file'></select></td>"CRLF""\
 "	</tr>"CRLF""\
 "	<tr>"CRLF""\
 "		<td style='text-align:left;'>Проигрывать "TILIBOM_STR" перед воспроизведением:</td><td><input id='sound_tb' type='checkbox'></td>"CRLF""\
@@ -2126,32 +2152,217 @@ CRLF""\
 #define HTML_CONTENT_FILEMANAGER	""\
 "<h3>Файловый менеджер</h3>"CRLF""\
 "<script type='text/javascript'>"CRLF""\
-"	function update()  {"CRLF""\
-"		SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#local_files,#flash_files', false));"CRLF""\
+"	var update_busy = false;"CRLF""\
+"	var copy_busy = false;"CRLF""\
+"	var last_user_tick = 0;"CRLF""\
+"	function user_activity()  {"CRLF""\
+"		last_user_tick = (new Date()).getTime();"CRLF""\
+"	}"CRLF""\
+"	document.onmousemove = user_activity;"CRLF""\
+"	document.onmousedown = user_activity;"CRLF""\
+"	document.onkeydown = user_activity;"CRLF""\
+"	document.onchange = user_activity;"CRLF""\
+"	function update(force)  {"CRLF""\
+"		if (update_busy || copy_busy || upload_xhr) return;"CRLF""\
+"		if (force === false) {"CRLF""\
+"			if ((new Date()).getTime() - last_user_tick < 8000) return;"CRLF""\
+"		}"CRLF""\
+"		update_busy = true;"CRLF""\
+"		SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#local_files,#flash_files', false), function() {"CRLF""\
+"			update_busy = false;"CRLF""\
+"			fillFileSelects();"CRLF""\
+"		});"CRLF""\
+"		setTimeout(function() { update_busy = false; }, 15000);"CRLF""\
+"	}"CRLF""\
+"	function select_restore(sel, prev)  {"CRLF""\
+"		sel.value = prev;"CRLF""\
+"		if (sel.selectedIndex < 0) sel.selectedIndex = 0;"CRLF""\
+"	}"CRLF""\
+"	function fill_select_from_links(id)  {"CRLF""\
+"		var sel = document.getElementById(id);"CRLF""\
+"		if (!sel) return;"CRLF""\
+"		var prev = sel.value;"CRLF""\
+"		var list = document.getElementById('local_files');"CRLF""\
+"		var links = list ? list.getElementsByTagName('a') : [];"CRLF""\
+"		sel.options.length = 0;"CRLF""\
+"		sel.options[0] = new Option('--- выберите файл ---', '');"CRLF""\
+"		for (var i = 0; i < links.length; i++) {"CRLF""\
+"			var name = links[i].textContent || links[i].innerText;"CRLF""\
+"			if (name) sel.options[sel.options.length] = new Option(name, name);"CRLF""\
+"		}"CRLF""\
+"		select_restore(sel, prev);"CRLF""\
+"	}"CRLF""\
+"	function fill_select_from_flash(id)  {"CRLF""\
+"		var sel = document.getElementById(id);"CRLF""\
+"		if (!sel) return;"CRLF""\
+"		var prev = sel.value;"CRLF""\
+"		var list = document.getElementById('flash_files');"CRLF""\
+"		var nodes = list ? list.childNodes : [];"CRLF""\
+"		sel.options.length = 0;"CRLF""\
+"		sel.options[0] = new Option('--- выберите файл ---', '');"CRLF""\
+"		for (var i = 0; i < nodes.length; i++) {"CRLF""\
+"			if (nodes[i].nodeType != 3) continue;"CRLF""\
+"			var t = nodes[i].nodeValue;"CRLF""\
+"			if (!t) continue;"CRLF""\
+"			if (t.indexOf('НЕ ПОДКЛЮЧЕНА') >= 0) continue;"CRLF""\
+"			var p = t.lastIndexOf(' [');"CRLF""\
+"			var name = (p > 0) ? t.substring(0, p) : t;"CRLF""\
+"			sel.options[sel.options.length] = new Option(t, name);"CRLF""\
+"		}"CRLF""\
+"		select_restore(sel, prev);"CRLF""\
+"	}"CRLF""\
+"	function fillFileSelects()  {"CRLF""\
+"		fill_select_from_links('local_delete');"CRLF""\
+"		fill_select_from_links('local_rename_old');"CRLF""\
+"		fill_select_from_links('local_copy');"CRLF""\
+"		fill_select_from_flash('flash_copy');"CRLF""\
+"	}"CRLF""\
+"	function file_copy(id)  {"CRLF""\
+"		if (copy_busy) return;"CRLF""\
+"		var sel = document.getElementById(id);"CRLF""\
+"		if (!sel || !sel.value) { alert('Выберите файл для копирования'); return; }"CRLF""\
+"		copy_busy = true;"CRLF""\
+"		SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#' + id, true), function() {"CRLF""\
+"			copy_busy = false;"CRLF""\
+"			update();"CRLF""\
+"		});"CRLF""\
+"		setTimeout(function() { copy_busy = false; }, 300000);"CRLF""\
+"	}"CRLF""\
+"	var upload_queue = [];"CRLF""\
+"	var upload_pos = 0;"CRLF""\
+"	var upload_xhr = null;"CRLF""\
+"	var upload_name = '';"CRLF""\
+"	var upload_sent = false;"CRLF""\
+"	var upload_canceled = false;"CRLF""\
+"	var upload_t1 = 0;"CRLF""\
+"	var upload_b1 = 0;"CRLF""\
+"	function upload_size(v)  {"CRLF""\
+"		if (v >= 1048576) return (v / 1048576).toFixed(1) + ' МБ';"CRLF""\
+"		if (v >= 1024) return (v / 1024).toFixed(1) + ' КБ';"CRLF""\
+"		return Math.round(v) + ' Б';"CRLF""\
+"	}"CRLF""\
+"	function upload_secs(v)  {"CRLF""\
+"		v = Math.round(v);"CRLF""\
+"		if (v < 60) return v + ' с';"CRLF""\
+"		if (v < 3600) return Math.floor(v / 60) + ' мин ' + (v % 60) + ' с';"CRLF""\
+"		return Math.floor(v / 3600) + ' ч ' + Math.floor((v % 3600) / 60) + ' мин';"CRLF""\
+"	}"CRLF""\
+"	function upload_show(n, total, name, pct, loaded, size, speed)  {"CRLF""\
+"		var t = 'Файл ' + n + ' из ' + total + ': ' + name + ' — ' + pct + '%';"CRLF""\
+"		if (size > 0) t += ' (' + upload_size(loaded) + ' из ' + upload_size(size) + ')';"CRLF""\
+"		if (speed > 0) {"CRLF""\
+"			t += ', ' + upload_size(speed) + '/с';"CRLF""\
+"			var left = (size - loaded) / speed;"CRLF""\
+"			if (left > 0 && left < 86400) t += ', осталось ~' + upload_secs(left);"CRLF""\
+"		}"CRLF""\
+"		document.getElementById('upload_status').textContent = t;"CRLF""\
+"		document.getElementById('upload_progress').value = pct;"CRLF""\
+"	}"CRLF""\
+"	function upload_next()  {"CRLF""\
+"		if (upload_canceled || upload_pos >= upload_queue.length) { upload_finish(); return; }"CRLF""\
+"		var file = upload_queue[upload_pos];"CRLF""\
+"		upload_name = file.name;"CRLF""\
+"		upload_sent = false;"CRLF""\
+"		upload_t1 = (new Date()).getTime();"CRLF""\
+"		upload_b1 = 0;"CRLF""\
+"		upload_show(upload_pos + 1, upload_queue.length, file.name, 0, 0, 0, 0);"CRLF""\
+"		var fd = new FormData();"CRLF""\
+"		fd.append('uploadfile', file, file.name);"CRLF""\
+"		var xhr = new XMLHttpRequest();"CRLF""\
+"		upload_xhr = xhr;"CRLF""\
+"		xhr.open('POST', 'filemanager.html', true);"CRLF""\
+"		xhr.upload.onprogress = function(e) {"CRLF""\
+"			if (!e.lengthComputable) return;"CRLF""\
+"			var now = (new Date()).getTime();"CRLF""\
+"			var dt = (now - upload_t1) / 1000;"CRLF""\
+"			var speed = 0;"CRLF""\
+"			if (dt >= 0.3) {"CRLF""\
+"				speed = (e.loaded - upload_b1) / dt;"CRLF""\
+"				upload_t1 = now;"CRLF""\
+"				upload_b1 = e.loaded;"CRLF""\
+"			}"CRLF""\
+"			upload_show(upload_pos + 1, upload_queue.length, file.name, Math.floor(e.loaded * 100 / e.total), e.loaded, e.total, speed);"CRLF""\
+"		};"CRLF""\
+"		xhr.upload.onload = function() {"CRLF""\
+"			upload_sent = true;"CRLF""\
+"			document.getElementById('upload_status').textContent = 'Сохранение на ПУ: ' + file.name;"CRLF""\
+"			document.getElementById('upload_progress').value = 100;"CRLF""\
+"		};"CRLF""\
+"		xhr.onloadend = function() {"CRLF""\
+"			if (upload_xhr !== xhr) return;"CRLF""\
+"			upload_xhr = null;"CRLF""\
+"			if (upload_canceled) { upload_finish(); return; }"CRLF""\
+"			if (xhr.status == 200) {"CRLF""\
+"				upload_pos++;"CRLF""\
+"				upload_next();"CRLF""\
+"			} else {"CRLF""\
+"				upload_finish();"CRLF""\
+"				document.getElementById('upload_status').textContent = 'Ошибка загрузки файла ' + file.name + ' (код ' + xhr.status + ')';"CRLF""\
+"			}"CRLF""\
+"		};"CRLF""\
+"		xhr.send(fd);"CRLF""\
+"	}"CRLF""\
+"	function upload_finish()  {"CRLF""\
+"		upload_xhr = null;"CRLF""\
+"		document.getElementById('upload_btn').disabled = false;"CRLF""\
+"		document.getElementById('upload_cancel_btn').disabled = true;"CRLF""\
+"		document.getElementById('upload_progress').style.display = 'none';"CRLF""\
+"		document.getElementById('upload_status').textContent = upload_canceled ? 'Загрузка отменена' : 'Загрузка завершена';"CRLF""\
+"		update();"CRLF""\
+"	}"CRLF""\
+"	function upload_remove(name)  {"CRLF""\
+"		var xhr = new XMLHttpRequest();"CRLF""\
+"		xhr.open('GET', '"CGI_SCRIPT_FILEMANAGER"' + '?local_delete=' + encodeURIComponent(name), true);"CRLF""\
+"		xhr.onloadend = function() { update(); };"CRLF""\
+"		xhr.send(null);"CRLF""\
+"	}"CRLF""\
+"	function upload_cancel()  {"CRLF""\
+"		if (!upload_xhr) return;"CRLF""\
+"		upload_canceled = true;"CRLF""\
+"		document.getElementById('upload_cancel_btn').disabled = true;"CRLF""\
+"		var nm = upload_name;"CRLF""\
+"		if (!upload_sent && nm) setTimeout(function() { upload_remove(nm); }, 1500);"CRLF""\
+"		upload_xhr.abort();"CRLF""\
+"	}"CRLF""\
+"	function upload_start()  {"CRLF""\
+"		if (upload_xhr) return;"CRLF""\
+"		var inp = document.getElementById('upload_files');"CRLF""\
+"		if (!inp || !inp.files || inp.files.length < 1) { alert('Выберите файл(ы) для загрузки'); return; }"CRLF""\
+"		upload_queue = [];"CRLF""\
+"		for (var i = 0; i < inp.files.length; i++) upload_queue.push(inp.files[i]);"CRLF""\
+"		upload_pos = 0;"CRLF""\
+"		upload_canceled = false;"CRLF""\
+"		document.getElementById('upload_btn').disabled = true;"CRLF""\
+"		document.getElementById('upload_cancel_btn').disabled = false;"CRLF""\
+"		document.getElementById('upload_progress').style.display = '';"CRLF""\
+"		document.getElementById('upload_progress').value = 0;"CRLF""\
+"		upload_next();"CRLF""\
 "	}"CRLF""\
 "	window.onload = function(){"CRLF""\
 "		update();"CRLF""\
+"		setInterval(function() { update(false); }, 5000);"CRLF""\
 "  };"CRLF""\
 "</script>"CRLF""\
 "<h4>Файлы на локальном диске ПУ</h4>"CRLF""\
 "<span id='local_files'></span>"CRLF""\
 "<br><br>"CRLF""\
 "<table>"CRLF""\
-"<tr><td style='padding: 15px;'>Удалить файл: <input id='local_delete'><input type='button' value='Удалить' onclick=\"SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#local_delete', true)); update();\"></td></tr>"CRLF""\
+"<tr><td style='padding: 15px;'>Удалить файл: <select id='local_delete'></select><input type='button' value='Удалить' onclick=\"if (document.getElementById('local_delete').value == '') { alert('Выберите файл для удаления'); } else { SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#local_delete', true)); update(); }\"></td></tr>"CRLF""\
 "<tr><td style='padding: 15px;'>"CRLF""\
-"<form method='POST' action='' enctype='multipart/form-data'>"CRLF""\
-"	<input type='file' name='uploadfile' required>"CRLF""\
-"	<input type='submit' value='Загрузить файл' />"CRLF""\
-"</form>"CRLF""\
+"<input type='file' id='upload_files' name='uploadfile' multiple>"CRLF""\
+"<input type='button' id='upload_btn' value='Загрузить файл' onclick='upload_start()'>"CRLF""\
+"<input type='button' id='upload_cancel_btn' value='Отменить' onclick='upload_cancel()' disabled>"CRLF""\
+"<br><span id='upload_status'></span>"CRLF""\
+"<br><progress id='upload_progress' value='0' max='100' style='width: 320px; display: none;'></progress>"CRLF""\
 "</td></tr>"CRLF""\
-"<tr><td style='padding: 15px;'>Переименовать файл: Из:<input id='local_rename_old'> В:<input id='local_rename_new'> <input type='button' value='Переименовать' onclick=\"SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#local_rename_old,#local_rename_new', true)); update();\"></td></tr>"CRLF""\
-"<tr><td style='padding: 15px;'>Копировать файл на внешний Flash Disk: <input id='local_copy'><input type='button' value='Скопировать' onclick=\"SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#local_copy', true)); update();\"></td></tr>"CRLF""\
+"<tr><td style='padding: 15px;'>Переименовать файл: Из:<select id='local_rename_old'></select> В:<input id='local_rename_new'> <input type='button' value='Переименовать' onclick=\"SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#local_rename_old,#local_rename_new', true)); update();\"></td></tr>"CRLF""\
+"<tr><td style='padding: 15px;'>Копировать файл на внешний Flash Disk: <select id='local_copy'></select><input type='button' value='Скопировать' onclick=\"file_copy('local_copy')\"></td></tr>"CRLF""\
 "<tr><td style='padding: 15px;'>Форматировать локальный диск: <input type='button' value='Форматировать' onclick=\"if (confirm('Форматировать ?')) { SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', 'local_format'); update();}\"></td></tr>"CRLF""\
 "</table>"CRLF""\
 "<h4>Файлы на Flash Disk</h4>"CRLF""\
 "<span id='flash_files'></span>"CRLF""\
 "<br><br>"CRLF""\
-"Копировать файл на локальный диск: <input id='flash_copy'><input type='button' value='Скопировать' onclick=\"SendRequest('GET', '"CGI_SCRIPT_FILEMANAGER"', GetIDsVals('#flash_copy', true)); update();\">"CRLF
+"Копировать файл на локальный диск: <select id='flash_copy'></select><input type='button' value='Скопировать' onclick=\"file_copy('flash_copy')\">"CRLF
 
 
 
