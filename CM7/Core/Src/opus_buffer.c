@@ -110,7 +110,11 @@ void opus_buffer_task(void)
 
     } else {
 
-    	if (opus_buffer_procent_full() > 50) {
+    	/* DAC is not running yet: decode as soon as a small prebuffer is
+    	   available (the threshold used to be 50 %, so playback started seconds
+    	   later or did not start at all for a short PD transmission).
+    	   PCM data starts the SAI DMA by itself. */
+    	if (opus_buffer_procent_full() > 2) {
     		opus_buffer_task_data();
     	}
 

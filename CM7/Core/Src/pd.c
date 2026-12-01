@@ -36,6 +36,11 @@ BOOL pd_start_translation(uint32_t freq, BOOL stereo)
 
 	if (!pu_prepare_audio_play(freq, stereo)) return FALSE;
 
+	/* Start the DAC immediately when the PD broadcast starts: otherwise opus
+	   packets pile up in OpusBuffer, SAI DMA never runs and there is no sound.
+	   pcm1753 stops the DMA itself if no packet arrives within a second. */
+	pcm1753_start_DMA();
+
 	return TRUE;
 }
 

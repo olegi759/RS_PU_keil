@@ -74,6 +74,10 @@ uint32_t fire_lines_imit = 0;
 //Отключение детектирования пожара на линиях
 uint32_t fire_lines_insig = 0;
 uint32_t fire_lines_manual = 0;   /* manual (panel) fire activation, not a blocking source */
+/* Lines enabled in the current POJAR session (accumulated only) */
+uint32_t pu_pojar_lines = 0;
+/* Fire inputs (MKK + fire_lines_imit bits) already processed in this session */
+uint32_t pu_pojar_handled = 0;
 
 
 //Опция автоматика линии
@@ -203,6 +207,23 @@ uint32_t pu_get_fire_lines(void)
 uint32_t pu_get_fire_lines_hw(void)
 {
 	return (uint32_t)((fire_lines_insig | fire_lines_imit) & 0x00FFFFFFUL);
+}
+
+
+/* Fire indication must survive the switch to manual mode: the fire LED stays
+   on while fire inputs (MKK fire_lines_insig or duplicated fire_lines_imit)
+   are active, no matter which mode the unit is in. */
+static uint8_t pu_fire_led_state = 0xFF;
+
+static BOOL pu_update_fire_led(void)
+{
+	uint8_t wanted = ((pu_mode == PU_MODE_VESHANIE_POJAR) || pu_get_fire_lines_hw()) ? 1 : 0;
+
+	if (wanted == pu_fire_led_state) return FALSE;
+
+	pu_fire_led_state = wanted;
+	cm7core_set_led_color(MKI_LED_FIRE, wanted ? pu_mode2ledcolor(PU_MODE_VESHANIE_POJAR) : LED_COLOR_BLACK);
+	return TRUE;
 }
 
 
@@ -352,14 +373,15 @@ void pu_get_info(uint8_t info[PU_INFO_SIZE])
 
 	info[2] = faults_small;
 
-	if (fire_lines_imit) {
-		info[3] = fire_lines_imit_ptr[0];
-		info[4] = fire_lines_imit_ptr[1];
-		info[5] = fire_lines_imit_ptr[2];
-	} else {
-		info[3] = fire_lines_insig_ptr[0];
-		info[4] = fire_lines_insig_ptr[1];
-		info[5] = fire_lines_insig_ptr[2];
+	/* Fire inputs are reported as an OR of both sources (MKK fire_lines_insig
+	   and the duplicated fire_lines_imit), so the PD sees the same inputs that
+	   keep the fire indication on, regardless of the current mode. */
+	{
+		uint32_t fire_inputs = pu_get_fire_lines_hw();
+
+		info[3] = (uint8_t)(fire_inputs & 0xFF);
+		info[4] = (uint8_t)((fire_inputs >> 8) & 0xFF);
+		info[5] = (uint8_t)((fire_inputs >> 16) & 0xFF);
 	}
 
 	info[6] = pu_enable_lines_ptr[0];
@@ -382,18 +404,15 @@ void pu_get_info(uint8_t info[PU_INFO_SIZE])
 	info[18] = date_time[3];
 	info[19] = date_time[4];
 
-	switch (pu_mode) {
-		case PU_MODE_VESHANIE_POJAR:
-			info[20] = pu_uo_fire;
-			info[21] = uo_fire_time_remaining;
-		break;
-		case PU_MODE_RUCHNOI_PUSK:
-			info[20] = 0; //pu_uo_manual;
-			info[21] = 0; //uo_manual_time_remaining;
-		break;
-		default:
-			info[20] = 0;
-			info[21] = 0;
+	/* Fire indication parameters must survive the switch to manual mode:
+	   while fire inputs are active the PD keeps seeing the fire UO and the
+	   remaining time, even though pu_mode reports the manual mode. */
+	if ((pu_mode == PU_MODE_VESHANIE_POJAR) || pu_get_fire_lines_hw()) {
+		info[20] = pu_uo_fire;
+		info[21] = uo_fire_time_remaining;
+	} else {
+		info[20] = 0;
+		info[21] = 0;
 	}
 	info[22] = setting.lines_count;
 
@@ -493,6 +512,27 @@ uint32_t get_pojar_enable_lines(uint32_t fire_lines, uint8_t uo_fire)
 	return lines;
 }
 
+/* Enable notification lines for NEW active fire inputs. Lines enabled earlier are never
+   switched off (also when an input disappears or a fire_lines_imit bit goes 1 -> 0). */
+uint32_t pu_pojar_apply_new_lines(uint32_t fire_lines, uint8_t uo_fire)
+{
+	uint32_t new_bits, new_lines;
+
+	new_bits = fire_lines & (~pu_pojar_handled);
+	if (!new_bits) return pu_pojar_lines;
+
+	pu_pojar_handled |= new_bits;
+	new_lines = get_pojar_enable_lines(new_bits, uo_fire);
+
+	if (new_lines) {
+		pu_pojar_lines |= new_lines;
+		pu_enable_sound_lines(pu_pojar_lines);
+		ulog_fmt(CONM"pu: new fire inputs:%s lines:%s enabled:%s"CRLF,
+		         u24l2bitstr(new_bits), u24l2bitstr(new_lines), u24l2bitstr(pu_pojar_lines));
+	}
+	return pu_pojar_lines;
+}
+
 
 void pu_start_translation_pojar_after_delay(void)
 {
@@ -506,7 +546,9 @@ void pu_start_translation_pojar_after_delay(void)
 	else {
 		timers_delete(pu_start_translation_pojar_after_delay);
 		pojar_enable_lines = get_pojar_enable_lines(pu_get_fire_lines(), pu_uo_fire);
-		pu_enable_sound_lines(pojar_enable_lines);
+		pu_pojar_handled |= pu_get_fire_lines();   /* all current inputs are processed */
+		pu_pojar_lines |= pojar_enable_lines;      /* lines are accumulated, never disabled */
+		pu_enable_sound_lines(pu_pojar_lines);
 		ulog_fmt(CONM"pu: start translation pojar uo:%d file:%s"CRLF, pu_uo_fire, setting.mode_fire[pu_uo_fire].file);
 
 		if (setting.mode_fire[pu_uo_fire].tilibom) {
@@ -529,9 +571,11 @@ BOOL pu_start_translation_pojar_now_uo(void)
 
 
 
-	if (!pu_get_fire_lines()) {
-		ulog_fmt(CONM"pu: start translation pojar uo:%d fault fire_lines=0"CRLF, pu_uo_fire);
-		pu_set_mode(PU_MODE_DEJURNIY);
+	/* The fire inputs may already be released while the POJAR session is
+	   running: use the inputs latched at the session start (pu_pojar_handled)
+	   so the level cycle keeps going until the manual reset. */
+	if (!pu_get_fire_lines() && !pu_pojar_handled) {
+		ulog_fmt(CONM"pu: start translation pojar uo:%d: no fire inputs in session, stay in POJAR"CRLF, pu_uo_fire);
 		return FALSE;
 	}
 
@@ -546,7 +590,7 @@ BOOL pu_start_translation_pojar_now_uo(void)
 	}
 
 
-	pojar_enable_lines = get_pojar_enable_lines(pu_get_fire_lines(), pu_uo_fire);
+	pojar_enable_lines = get_pojar_enable_lines(pu_get_fire_lines() ? pu_get_fire_lines() : pu_pojar_handled, pu_uo_fire);
 
 	if (!pojar_enable_lines) {
 		ulog_fmt(CONM"pu: start translation pojar uo:%d fault enable_lines=0"CRLF, pu_uo_fire);
@@ -573,22 +617,25 @@ BOOL pu_start_translation_pojar_next_uo(void)
 {
 	uint8_t cnt;
 
-	cnt = 9;
+	/* Levels are cycled: 1 -> 2 -> ... -> 10 -> 1 ... Every configured level is
+	   tried once per call. The fire inputs may already be released - the POJAR
+	   session keeps playing until the operator resets it manually. */
+	cnt = 10;
 	while (cnt) {
-          pu_uo_fire++;
-          if (pu_uo_fire > 10) { //прошли все 10 УО
+		if (pu_uo_fire >= 10) {
+			/* after the last level: loop the last active level (fire_cycle option)
+			   or start the cycle again from level 1 */
+			pu_uo_fire = setting.fire_cycle ? pu_last_active_fire_uo : 1;
+		}
+		else {
+			pu_uo_fire++;
+		}
 
-        	  if (setting.fire_cycle) {
-        		  pu_uo_fire = pu_last_active_fire_uo; //Сработавший УО
-        	  }
-        	  else pu_uo_fire = 1;
-
-          }
-      	  if (pu_start_translation_pojar_now_uo())  {
-      		  pu_last_active_fire_uo = pu_uo_fire; //Сработавший УО
-      		  return TRUE;
-      	  }
-      	  cnt--;
+		if (pu_start_translation_pojar_now_uo()) {
+			pu_last_active_fire_uo = pu_uo_fire;
+			return TRUE;
+		}
+		cnt--;
 	}
 
 	return FALSE;
@@ -717,6 +764,10 @@ void pu_task(void)
 		return;
 	}
 
+	/* Keep the fire LED on while fire inputs are active (also in manual mode):
+	   the inputs may appear or disappear without a mode change. */
+	if (pu_update_fire_led()) cm7core_send_leds();
+
 
 	switch (pu_mode) {
 
@@ -728,8 +779,12 @@ void pu_task(void)
 			//uarts_send_ring();
 		break;
 
-		case PU_MODE_VESHANIE_MCHS:
 		case PU_MODE_VESHANIE_POJAR:
+			/* new fire inputs / new fire_lines_imit bits -> enable their lines, keep the old ones */
+			pu_pojar_apply_new_lines(pu_get_fire_lines(), pu_uo_fire);
+		break;
+
+		case PU_MODE_VESHANIE_MCHS:
 			//pu_send_change_mode();
 		break;
 
@@ -795,8 +850,11 @@ void pcm1753_OnStopDMA(void)
 			if (pu_start_translation_pojar_next_uo()) {
 				pu_start_translation_pojar_repeat = setting.mode_fire[pu_uo_fire].repeat; //запоминаем кол-во повторов
 			} else {
-				ulog(CONM"pu: pu_start_translation_pojar_next_uo (no first) FALSE, goto DEJURNIY"CRLF);
-				pu_set_mode(PU_MODE_DEJURNIY);
+				/* All alert levels are finished: POJAR keeps running until the
+				   operator resets it (the fire inputs may be released while
+				   the level is being transmitted). */
+				pu_uo_fire = pu_last_active_fire_uo;
+				ulog(CONM"pu: pojar levels finished, stay in POJAR until manual reset"CRLF);
 			}
 
 		break;
@@ -923,17 +981,27 @@ void pu_add_log_fmt(const char * fmt, ... )
 //Установить режим
 BOOL pu_set_mode(pu_mode_t new_pu_mode)
 {
+	pu_mode_t prev_mode = pu_mode;
 
 	if (new_pu_mode < PU_MODE_DEJURNIY) new_pu_mode = PU_MODE_DEJURNIY;
 
 	if (new_pu_mode == pu_mode) return FALSE;
 
 	/* VESHANIE_POJAR can be left only when no fire input is active:
-	   fire_lines_insig (MKK) and fire_lines_imit (duplicates) are equal sources (OR). */
+	   fire_lines_insig (MKK) and fire_lines_imit (duplicates) are equal sources (OR).
+	   Manual start (PD_CMD_RUCHNOI_PUSK or the panel key) has the highest
+	   priority and MUST override POJAR even while fire inputs are active:
+	   the operator switches the unit to manual mode and only then the fire
+	   mode can be re-entered after the manual mode is reset. */
 	if ((pu_mode == PU_MODE_VESHANIE_POJAR) && (new_pu_mode != PU_MODE_VESHANIE_POJAR) && pu_get_fire_lines_hw()) {
-		ulog_fmt(CONM"pu: leave POJAR blocked, fire lines active:%s"CRLF, u24l2bitstr(pu_get_fire_lines_hw()));
-		SMALL_BEEP;
-		return FALSE;
+		if ((new_pu_mode == PU_MODE_RUCHNOI_PUSK_PD) || (new_pu_mode == PU_MODE_RUCHNOI_PUSK)) {
+			ulog_fmt(CONM"pu: manual overrides POJAR, fire lines active:%s"CRLF, u24l2bitstr(pu_get_fire_lines_hw()));
+		}
+		else {
+			ulog_fmt(CONM"pu: leave POJAR blocked, fire lines active:%s"CRLF, u24l2bitstr(pu_get_fire_lines_hw()));
+			SMALL_BEEP;
+			return FALSE;
+		}
 	}
 
 	if (new_pu_mode < PU_MODE_VESHANIE_MCHS) {
@@ -977,7 +1045,8 @@ BOOL pu_set_mode(pu_mode_t new_pu_mode)
 
 
 	cm7core_set_led_color(MKI_LED_MANUALSTART,  pu_mode == PU_MODE_RUCHNOI_PUSK ? pu_mode2ledcolor(PU_MODE_RUCHNOI_PUSK) : LED_COLOR_BLACK);
-	cm7core_set_led_color(MKI_LED_FIRE, pu_mode == PU_MODE_VESHANIE_POJAR ? pu_mode2ledcolor(PU_MODE_VESHANIE_POJAR) : LED_COLOR_BLACK);
+	/* fire indication is kept while fire inputs are active (also in manual mode) */
+	(void)pu_update_fire_led();
 	cm7core_send_leds();
 
 
@@ -995,6 +1064,8 @@ BOOL pu_set_mode(pu_mode_t new_pu_mode)
 			/* fire_lines_imit = 0; -- duplicated fire inputs are an independent source */
 			/* fire_lines_insig = 0; -- MKK inputs are refreshed by mkk_change_insig_lin() */
 			fire_lines_manual = 0;   /* manual activation is cancelled on reset */
+			pu_pojar_lines = 0;            /* new POJAR session starts with empty accumulation */
+			pu_pojar_handled = 0;
 			pu_select_group = FALSE;
 			//filelog_fmt("");
 			screens_goto(0);
@@ -1101,6 +1172,14 @@ BOOL pu_set_mode(pu_mode_t new_pu_mode)
 
 		break;
 		case PU_MODE_RUCHNOI_PUSK_PD:
+			/* Reset LO: the POJAR session keeps its accumulated lines, manual
+			   start begins from a clean state. The PD command then enables its
+			   own lines (pu_enable_sound_lines() in pd.c). */
+			pu_pojar_lines = 0;
+			pu_pojar_handled = 0;
+			pu_enable_sound_lines(0);
+			ulog(CONM"pu: manual start, LO reset"CRLF);
+
 			set_mux_sound_right_left(SLR_UM1_UM2);
 			screens_goto(0);
 			//if (pu_enable_lines) filelog_fmt("Линии опов.: %s, ID польз.:%lu", pu_lines2str(pu_enable_lines), pd_id);
@@ -1108,6 +1187,13 @@ BOOL pu_set_mode(pu_mode_t new_pu_mode)
 		break;
 
 		case PU_MODE_RUCHNOI_PUSK:
+			/* Reset LO before the manual translation starts (lines are then
+			   taken from the panel LEDs in pu_start_translation_manual_now_uo) */
+			pu_pojar_lines = 0;
+			pu_pojar_handled = 0;
+			pu_enable_sound_lines(0);
+			ulog(CONM"pu: manual start, LO reset"CRLF);
+
 			set_mux_sound_right_left(SLR_UM1_UM2);
 			screens_goto(0);
 		break;
@@ -1129,6 +1215,16 @@ BOOL pu_set_mode(pu_mode_t new_pu_mode)
 		break;
 		default: break;
 
+	}
+
+	/* Manual mode reset (PD_CMD_DEJURNIY, end of file, console, ...): if fire
+	   inputs (MKK fire_lines_insig or duplicated fire_lines_imit) are still
+	   active, the unit must return to POJAR immediately. */
+	if ((pu_mode == PU_MODE_DEJURNIY) &&
+	    ((prev_mode == PU_MODE_RUCHNOI_PUSK_PD) || (prev_mode == PU_MODE_RUCHNOI_PUSK)) &&
+	    pu_get_fire_lines_hw()) {
+		ulog_fmt(CONM"pu: manual reset, fire lines active:%s -> POJAR"CRLF, u24l2bitstr(pu_get_fire_lines_hw()));
+		pu_set_mode(PU_MODE_VESHANIE_POJAR);
 	}
 
 	return TRUE;
