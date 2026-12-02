@@ -21,6 +21,7 @@
 #include "rtc.h"
 #include "logfile_util.h"
 #include "common.h"
+#include <string.h>
 
 
 
@@ -34,6 +35,7 @@ void fault_set(uint8_t num)
 
 	if (bitget(faults, num)) return;
 	bitset(faults, num, 1);
+	memcpy(sm->pu.faults, faults, sizeof(faults));   /* общий снимок: faults пишет только CM4 */
 
 
 
@@ -73,6 +75,7 @@ void fault_unset(uint8_t num)
 
 	if (!bitget(faults, num)) return;
 	bitset(faults, num, 0);
+	memcpy(sm->pu.faults, faults, sizeof(faults));   /* общий снимок: faults пишет только CM4 */
 
 	if (fault_count() == 0) {
 		mki_send_one_small_led(MKI_LED_FAULT, LED_COLOR_BLACK); //если нет ошибок погасить светодиод

@@ -200,6 +200,7 @@ void pd_rcv(uint8_t * packet, uint16_t packet_len, uint8_t huart_number)
 
 			//fire_lines_imit = packet[5] |  ((uint32_t)packet[6] << 8) |  ((uint32_t)packet[7] << 16);
 			fire_lines_imit = THREEBYTE2LINES(packet[5], packet[6], packet[7]);
+			pu_inputs_publish();
 			pd_id = BE_FOURBYTE2UL(packet[8], packet[9], packet[10], packet[11]);
 
 
@@ -244,6 +245,7 @@ void pd_rcv(uint8_t * packet, uint16_t packet_len, uint8_t huart_number)
 
 			//pu_option_otkluchenie_lines = packet[5] |  ((uint32_t)packet[6] << 8) |  ((uint32_t)packet[7] << 16);
 			pu_option_otkluchenie_lines = THREEBYTE2LINES(packet[5], packet[6], packet[7]);
+			pu_option_publish();
 			pd_id = BE_FOURBYTE2UL(packet[8], packet[9], packet[10], packet[11]);
 			cm7core_send_one_led_color(MKI_LED_DISCONNECT, pu_option_otkluchenie_lines ? LED_COLOR_OPTION_OTKLUCHENIE : LED_COLOR_BLACK);
 			ulog_fmt("pd: PD_CMD_OTKLUCHENIE %s"CRLF, u24l2bitstr(pu_option_otkluchenie_lines));
@@ -261,6 +263,7 @@ void pd_rcv(uint8_t * packet, uint16_t packet_len, uint8_t huart_number)
 
 			//pu_option_avtomatika_otkluchena_lines =packet[5] |  ((uint32_t)packet[6] << 8) |  ((uint32_t)packet[7] << 16);
 			pu_option_avtomatika_otkluchena_lines = THREEBYTE2LINES(packet[5], packet[6], packet[7]);
+			pu_option_publish();
 			pd_id = BE_FOURBYTE2UL(packet[8], packet[9], packet[10], packet[11]);
 			cm7core_set_led_color(MKI_LED_AUTOMATIONOFF, pu_option_avtomatika_otkluchena_lines ? LED_COLOR_OPTION_AVTOMATIKA_OTKLUCHENA : LED_COLOR_BLACK);
 			cm7core_send_leds();

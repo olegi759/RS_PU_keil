@@ -106,6 +106,13 @@ extern uint32_t pu_get_fire_lines_hw(void);
 extern uint32_t pu_pojar_lines;
 extern uint32_t pu_pojar_handled;
 extern uint32_t pu_pojar_apply_new_lines(uint32_t fire_lines, uint8_t uo_fire);
+
+
+/* Внешний (сетевой) пуск/сброс оповещения.
+   pu_start_alert_line: вход 1..24 -> бит в fire_lines_imit + режим ВЕЩАНИЕ ПОЖАР.
+   pu_stop_alert:       снять fire_lines_imit и перейти в дежурный. */
+BOOL pu_start_alert_line(uint8_t line);
+BOOL pu_stop_alert(void);
 //extern uint32_t fire_lines_off;
 extern uint32_t fire_lines_insig;
 
@@ -138,6 +145,10 @@ extern uint8_t uo_fire_time_remaining;
 
 void pu_send_change_mode(void);
 void pu_recv_change_mode(uint8_t * packet, uint16_t packet_len);
+
+/* Публикация состояния ПУ в общую структуру sm->pu (см. pu_full_info.h) */
+void pu_inputs_publish(void);
+void pu_option_publish(void);
 
 
 void pulines2str(char * buf, uint16_t buf_len, uint32_t * arr, uint8_t arr_cnt);

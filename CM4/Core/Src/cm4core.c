@@ -32,6 +32,8 @@
 static FIL cm4core_file = {0};
 //#define cm4core_file	f_global_file
 
+static void cm4core_pu_full_info_publish(void);
+
 uint32_t cm4_core_ping_tick = 0;
 
 //РЈСЃС‚Р°РЅРѕРІРєР° С‚СЂР°РЅСЃР»РёСЂСѓСЋС‰РёС… Р»РёРЅРёР№ РЅР° РњРљРљ
@@ -68,6 +70,7 @@ void cm4core_enable_lines(uint32_t lines)
 	if (res != pu_enable_lines) ulog_fmt(CONM"pu: enable sound lines %s"CRLF, u24l2bitstr(res));
 
 	pu_enable_lines = res;
+	sm->pu.active_zones_mask = res & 0x00FFFFFFUL;   /* фактически включённые линии -> общий снимок */
 
 	if (pu_option == PU_OPTION_NONE) {
 
@@ -222,6 +225,11 @@ void cm4core_rcv_from_CM7(uint8_t * packet, uint16_t packet_len)
 		break;
 		case CORE_CMD_FAULT_UNSET:
 			fault_unset(packet[1]);
+		break;
+		case CORE_CMD_PU_FULL_INFO_RESYNC:
+			/* CM7 перезапустился и переинициализировал общий снимок:
+			   публикуем свои поля заново */
+			cm4core_pu_full_info_publish();
 		break;
 		case CORE_CMD_PD_SEND:
 			uart6_transmit_to_pd_nomux(&packet[1], packet_len - 1);
@@ -432,15 +440,34 @@ void cm4core_button_unpress(uint8_t key)
 
 void cm4core_change_setting(void)
 {
+	  /* адрес ПУ в кольце мог измениться -> обновляем своё поле общего снимка */
+	  sm->pu.pu_id = (uint8_t)(setting.uart_local_addr / 10);
+
 	  cm4core_send_to_CM7_cmd(CORE_CMD_CHANGE_SETTING, &setting, sizeof(setting));
 }
 //---------------------------------------------------------------------------
+
+/* Публикация полей pu_full_info_t, которыми владеет CM4:
+   pu_id, active_zones_mask, faults[]. CM7 эти поля только читает. */
+static void cm4core_pu_full_info_publish(void)
+{
+	sm->pu.pu_id = (uint8_t)(setting.uart_local_addr / 10);
+	sm->pu.active_zones_mask = pu_enable_lines & 0x00FFFFFFUL;
+	memcpy(sm->pu.faults, faults, sizeof(faults));
+}
 
 void cm4core_init(void)
 {
 	while (!ringbuff_is_ready(&sm->rb_cm4_to_cm7) || !ringbuff_is_ready(&sm->rb_cm7_to_cm4)) {
 		//HAL_IWDG_Refresh(&hiwdg);
 	}
+
+	/* область уже инициализирована CM7 (magic), проверяем и публикуем свои поля */
+	if (sm->pu.magic != PU_FULL_INFO_MAGIC) {
+		ulog_fmt(CONM"pu_full_info: bad magic %08lX"CRLF, (unsigned long)sm->pu.magic);
+	}
+	cm4core_pu_full_info_publish();
+
 	//cm4core_send_to_CM7_cmd_only(CORE_CMD_CM4_READY);
 }
 

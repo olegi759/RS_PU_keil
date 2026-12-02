@@ -87,6 +87,7 @@ void screens_button_press(uint8_t key)
 				pu_option = PU_OPTION_NONE;
 				cm7core_option_change();
 				pu_option_avtomatika_otkluchena_lines = 0;
+				pu_option_publish();
 				cm7core_set_led_color(MKI_LED_AUTOMATIONOFF, LED_COLOR_BLACK);
 				pu_paint_led_lines(pu_option_avtomatika_otkluchena_lines, LED_COLOR_BLACK);
 				screen0_update();
@@ -96,6 +97,7 @@ void screens_button_press(uint8_t key)
 				pu_option = PU_OPTION_NONE;
 				cm7core_option_change();
 				pu_option_otkluchenie_lines = 0;
+				pu_option_publish();
 				cm7core_set_led_color(MKI_LED_DISCONNECT, LED_COLOR_BLACK);
 				pu_paint_led_lines(pu_option_otkluchenie_lines, LED_COLOR_BLACK);
 				screen0_update();

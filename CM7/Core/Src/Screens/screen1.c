@@ -137,6 +137,7 @@ void screen1_button_press(uint8_t key)
 				case SCREEN1_ITEM_PU_MODE_DEJURNIY:
 					/* manual (panel) fire activation is cancelled here */
 					fire_lines_manual = 0;
+					pu_inputs_publish();
 					pu_set_mode(PU_MODE_DEJURNIY);
 					screens_goto(0);
 				break;
@@ -154,6 +155,7 @@ void screen1_button_press(uint8_t key)
 						return;
 					}
 					fire_lines_manual = 0xFFF;   /* manual (panel) activation */
+					pu_inputs_publish();
 					pu_set_mode(PU_MODE_VESHANIE_POJAR);
 					screens_goto(0);
 				break;

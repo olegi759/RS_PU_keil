@@ -101,6 +101,16 @@ const char * mkk_start_state2str(uint8_t val);
 
 const char * pu_mode2str(pu_mode_t mode);
 const uint32_t pu_mode2ledcolor(pu_mode_t mode);
+/* Числовой код режима для протоколов (1..8, 0 = неизвестно) */
+uint8_t pu_mode2code(pu_mode_t mode);
+/* Строка режима для JSON ("dejurniy", "fire", ...) */
+const char * pu_mode2codeEng(pu_mode_t mode);
+
+/* Публикация состояния ПУ в общую структуру sm->pu (см. pu_full_info.h).
+   Каждое поле пишет только своё ядро, поэтому блокировки не нужны. */
+void pu_info_set_mode(pu_mode_t mode);
+void pu_info_set_inputs(uint32_t inputs);
+void pu_info_set_options(uint32_t automation_disabled_mask, uint32_t outputs_disabled_mask);
 
 BOOL fault_is_set(uint8_t num);
 //BOOL fault_have(void);

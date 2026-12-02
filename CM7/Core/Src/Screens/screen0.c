@@ -240,12 +240,14 @@ void screen0_button_press(uint8_t key)
 
 			if (pu_option == PU_OPYION_AVTOMATIKA_OTKLUCHENA) {
 				INVBIT(pu_option_avtomatika_otkluchena_lines, (key - 1));
+				pu_option_publish();
 				cm7core_set_led_color(MKI_LED_AUTOMATIONOFF, pu_option_avtomatika_otkluchena_lines ? LED_COLOR_OPTION_AVTOMATIKA_OTKLUCHENA : LED_COLOR_BLACK);
 				pu_paint_led_lines(pu_option_avtomatika_otkluchena_lines, LED_COLOR_OPTION_AVTOMATIKA_OTKLUCHENA);
 				screen0_update();
 			}
 			else if (pu_option == PU_OPTION_OTKLUCHENIE) {
 				INVBIT(pu_option_otkluchenie_lines, (key - 1));
+				pu_option_publish();
 				cm7core_set_led_color(MKI_LED_DISCONNECT, pu_option_otkluchenie_lines ? LED_COLOR_OPTION_OTKLUCHENIE : LED_COLOR_BLACK);
 				pu_paint_led_lines(pu_option_otkluchenie_lines, LED_COLOR_OPTION_OTKLUCHENIE);
 				screen0_update();
@@ -274,12 +276,14 @@ void screen0_button_press(uint8_t key)
 			if (pu_option == PU_OPYION_AVTOMATIKA_OTKLUCHENA) {
 				cm7core_set_led_color(MKI_LED_AUTOMATIONOFF, LED_COLOR_OPTION_AVTOMATIKA_OTKLUCHENA);
 				pu_option_avtomatika_otkluchena_lines = get_all_enable_lines();
+				pu_option_publish();
 				pu_paint_led_lines(pu_option_avtomatika_otkluchena_lines, LED_COLOR_OPTION_AVTOMATIKA_OTKLUCHENA);
 				screen0_update();
 			}
 			else if (pu_option == PU_OPTION_OTKLUCHENIE) {
 				cm7core_set_led_color(MKI_LED_DISCONNECT, LED_COLOR_OPTION_OTKLUCHENIE);
 				pu_option_otkluchenie_lines = get_all_enable_lines();
+				pu_option_publish();
 				pu_paint_led_lines(pu_option_otkluchenie_lines, LED_COLOR_OPTION_OTKLUCHENIE);
 				screen0_update();
 			}

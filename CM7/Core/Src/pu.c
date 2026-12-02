@@ -210,6 +210,59 @@ uint32_t pu_get_fire_lines_hw(void)
 }
 
 
+// ------------------------- ВНЕШНИЙ (СЕТЕВОЙ) ПУСК -------------------------
+
+/* Пуск оповещения внешней командой (WebSocket «Рубетек»):
+   номер тревожного входа N (1..24) -> бит N-1 в fire_lines_imit,
+   затем переход в режим ВЕЩАНИЕ ПОЖАР.
+   Выход из пожара возможен только ручным сбросом (pu_stop_alert / DEJURNIY). */
+BOOL pu_start_alert_line(uint8_t line)
+{
+	if ((line < 1) || (line > 24)) return FALSE;
+
+	SETBIT(fire_lines_imit, line - 1);
+	pu_inputs_publish();
+
+	pu_set_mode(PU_MODE_VESHANIE_POJAR);
+
+	ulog_fmt(CONM"pu: external start alert, input:%d, fire:%s"CRLF,
+			line, u24l2bitstr(pu_get_fire_lines()));
+
+	return TRUE;
+}
+
+
+/* Сброс внешнего пуска: снимаем fire_lines_imit и уходим в дежурный.
+   fire_lines_insig (реальные входы МКК) снимаются сами при обновлении
+   состояния линий МКК; пока они активны, pu_set_mode(DEJURNIY) откажет. */
+BOOL pu_stop_alert(void)
+{
+	fire_lines_imit = 0;
+	pu_inputs_publish();
+
+	return pu_set_mode(PU_MODE_DEJURNIY);
+}
+
+
+/* Публикация фактически сработавших входов в общую структуру состояния ПУ. */
+void pu_inputs_publish(void)
+{
+	pu_info_set_inputs(pu_get_fire_lines());
+}
+
+
+/* Публикация двух масок опций в общую структуру состояния ПУ.
+   automation_disabled — «АВТОМАТИКА ОТКЛЮЧЕНА»: линии, которым запрещено
+   включаться на МКК (pu_option_avtomatika_otkluchena_lines).
+   outputs_disabled — «ОТКЛЮЧЕНИЕ»: входы, сигнал которых игнорируется
+   (pu_option_otkluchenie_lines). */
+void pu_option_publish(void)
+{
+	pu_info_set_options(pu_option_avtomatika_otkluchena_lines,
+			pu_option_otkluchenie_lines);
+}
+
+
 /* Fire indication must survive the switch to manual mode: the fire LED stays
    on while fire inputs (MKK fire_lines_insig or duplicated fire_lines_imit)
    are active, no matter which mode the unit is in. */
@@ -1044,6 +1097,7 @@ BOOL pu_set_mode(pu_mode_t new_pu_mode)
 
 
 	pu_mode = new_pu_mode;
+	pu_info_set_mode(pu_mode);   /* только фактически принятый режим: отказы выше сюда не доходят */
 
 	cm7core_send_to_CM4_cmd(CORE_CMD_CHANGE_MODE, (uint8_t *)&pu_mode, 1);
 
@@ -1069,6 +1123,7 @@ BOOL pu_set_mode(pu_mode_t new_pu_mode)
 			/* fire_lines_imit = 0; -- duplicated fire inputs are an independent source */
 			/* fire_lines_insig = 0; -- MKK inputs are refreshed by mkk_change_insig_lin() */
 			fire_lines_manual = 0;   /* manual activation is cancelled on reset */
+			pu_inputs_publish();
 			pu_pojar_lines = 0;            /* new POJAR session starts with empty accumulation */
 			pu_pojar_handled = 0;
 			pu_select_group = FALSE;

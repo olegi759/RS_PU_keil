@@ -11,6 +11,7 @@
 #include "def_util.h"
 #include "ringbuff_util.h"
 #include "setting_data.h"
+#include "pu_full_info.h"
 
 //всего разделяемой памяти 64 кб
 #define SM_BASE_ADDRESS				 0x38000000
@@ -30,6 +31,9 @@ typedef struct _shared_memory {
 	//комманды от CM7 к CM4
 	ringbuff_t rb_cm7_to_cm4;
 	uint8_t rb_cm7_to_cm4_data[SM_RINGBUFF_SIZE];
+
+	//полный снимок состояния ПУ: один писатель на поле, чтение без блокировок
+	pu_full_info_t pu;
 
 } shared_memory_t;
 
@@ -113,6 +117,12 @@ typedef struct _shared_memory {
 #define CORE_CMD_UM_TEST						69
 //сменился пин код -> в СМ7
 #define CORE_CMD_CHANGE_SAFETY_PINCODE_CM7		70
+//внешний (сетевой) пуск оповещения по номеру входа 1..24 -> в СМ7
+#define CORE_CMD_START_ALERT					71
+//сброс внешнего пуска оповещения (переход в дежурный) -> в СМ7
+#define CORE_CMD_STOP_ALERT						72
+//просьба CM4 заново опубликовать свои поля pu_full_info -> в СМ4
+#define CORE_CMD_PU_FULL_INFO_RESYNC			73
 
 #define CORE_CMD_RESULT							0x80
 
