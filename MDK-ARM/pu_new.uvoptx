@@ -154,14 +154,14 @@
           <Type>0</Type>
           <LineNumber>259</LineNumber>
           <EnabledFlag>1</EnabledFlag>
-          <Address>135356042</Address>
+          <Address>135355090</Address>
           <ByteObject>0</ByteObject>
           <HtxType>0</HtxType>
           <ManyObjects>0</ManyObjects>
           <SizeOfObject>0</SizeOfObject>
           <BreakByAccess>0</BreakByAccess>
           <BreakIfRCount>1</BreakIfRCount>
-          <Filename>..\CM4\Core\Src\external_flash.c</Filename>
+          <Filename>D:\D_A\PU\РРЅС‚РµСЂС„РµР№СЃРЅР°СЏ РїР»Р°С‚Р° Astra Prime\p2p_astra_Ai\RS_PUv6\RS_PU_keil\CM4\Core\Src\external_flash.c</Filename>
           <ExecCommand></ExecCommand>
           <Expression>\\pu_new_CM4\../CM4/Core/Src/external_flash.c\259</Expression>
         </Bp>
@@ -170,14 +170,14 @@
           <Type>0</Type>
           <LineNumber>254</LineNumber>
           <EnabledFlag>1</EnabledFlag>
-          <Address>135356018</Address>
+          <Address>135355066</Address>
           <ByteObject>0</ByteObject>
           <HtxType>0</HtxType>
           <ManyObjects>0</ManyObjects>
           <SizeOfObject>0</SizeOfObject>
           <BreakByAccess>0</BreakByAccess>
           <BreakIfRCount>1</BreakIfRCount>
-          <Filename>..\CM4\Core\Src\external_flash.c</Filename>
+          <Filename>D:\D_A\PU\РРЅС‚РµСЂС„РµР№СЃРЅР°СЏ РїР»Р°С‚Р° Astra Prime\p2p_astra_Ai\RS_PUv6\RS_PU_keil\CM4\Core\Src\external_flash.c</Filename>
           <ExecCommand></ExecCommand>
           <Expression>\\pu_new_CM4\../CM4/Core/Src/external_flash.c\254</Expression>
         </Bp>
@@ -186,14 +186,14 @@
           <Type>0</Type>
           <LineNumber>288</LineNumber>
           <EnabledFlag>1</EnabledFlag>
-          <Address>135356876</Address>
+          <Address>135355876</Address>
           <ByteObject>0</ByteObject>
           <HtxType>0</HtxType>
           <ManyObjects>0</ManyObjects>
           <SizeOfObject>0</SizeOfObject>
           <BreakByAccess>0</BreakByAccess>
           <BreakIfRCount>1</BreakIfRCount>
-          <Filename>..\CM4\Core\Src\external_flash.c</Filename>
+          <Filename>D:\D_A\PU\РРЅС‚РµСЂС„РµР№СЃРЅР°СЏ РїР»Р°С‚Р° Astra Prime\p2p_astra_Ai\RS_PUv6\RS_PU_keil\CM4\Core\Src\external_flash.c</Filename>
           <ExecCommand></ExecCommand>
           <Expression>\\pu_new_CM4\../CM4/Core/Src/external_flash.c\288</Expression>
         </Bp>
@@ -236,7 +236,7 @@
       <DebugFlag>
         <trace>0</trace>
         <periodic>0</periodic>
-        <aLwin>1</aLwin>
+        <aLwin>0</aLwin>
         <aCover>0</aCover>
         <aSer1>0</aSer1>
         <aSer2>0</aSer2>
@@ -396,7 +396,7 @@
         <SetRegEntry>
           <Number>0</Number>
           <Key>ST-LINKIII-KEIL_SWO</Key>
-          <Name>-U37FF71064E573436E96E1243 -O206 -SF400000 -C0 -A0 -I0 -HNlocalhost -HP7184 -P1 -N00("ARM CoreSight SW-DP (ARM Core") -D00(6BA02477) -L00(0) -TO131090 -TC10000000 -TT10000000 -TP21 -TDS8007 -TDT0 -TDC1F -TIEFFFFFFFF -TIP8 -FO7 -FD20000000 -FC8000 -FN1 -FF0STM32H7x_2048.FLM -FS08000000 -FL0200000 -FP0($$Device:STM32H747IITx$CMSIS\Flash\STM32H7x_2048.FLM)</Name>
+          <Name>-U48FF6B064988885246291767 -O206 -SF400000 -C0 -A0 -I0 -HNlocalhost -HP7184 -P1 -N00("ARM CoreSight SW-DP (ARM Core") -D00(6BA02477) -L00(0) -TO131090 -TC10000000 -TT10000000 -TP21 -TDS8007 -TDT0 -TDC1F -TIEFFFFFFFF -TIP8 -FO7 -FD20000000 -FC8000 -FN1 -FF0STM32H7x_2048.FLM -FS08000000 -FL0200000 -FP0($$Device:STM32H747IITx$CMSIS\Flash\STM32H7x_2048.FLM) -WA0 -WE0 -WVCE4 -WS2710 -WM0 -WP2 -WK0-R0</Name>
         </SetRegEntry>
         <SetRegEntry>
           <Number>0</Number>
@@ -409,24 +409,7 @@
           <Name>UL2CM3(-S0 -C0 -P0 -FD20000000 -FC8000 -FN1 -FF0STM32H7x_2048 -FS08000000 -FL0200000 -FP0($$Device:STM32H747IITx$CMSIS\Flash\STM32H7x_2048.FLM))</Name>
         </SetRegEntry>
       </TargetDriverDllRegistry>
-      <Breakpoint>
-        <Bp>
-          <Number>0</Number>
-          <Type>0</Type>
-          <LineNumber>96</LineNumber>
-          <EnabledFlag>1</EnabledFlag>
-          <Address>0</Address>
-          <ByteObject>0</ByteObject>
-          <HtxType>0</HtxType>
-          <ManyObjects>0</ManyObjects>
-          <SizeOfObject>0</SizeOfObject>
-          <BreakByAccess>0</BreakByAccess>
-          <BreakIfRCount>0</BreakIfRCount>
-          <Filename>..\CM7\Core\Src\Screens\screens.c</Filename>
-          <ExecCommand></ExecCommand>
-          <Expression></Expression>
-        </Bp>
-      </Breakpoint>
+      <Breakpoint/>
       <WatchWindow1>
         <Ww>
           <count>0</count>

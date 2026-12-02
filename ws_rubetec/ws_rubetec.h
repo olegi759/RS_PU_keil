@@ -21,27 +21,24 @@
 #define RUBETEC_LOG
 
 #define MAX_PU_NUMBER              32
-#define RUBETEC_MAX_FAULTS         5
+
+/* Максимальный размер строки неисправностей (тексты через запятую).
+   Строка собирается вызывающей стороной в статическом буфере. */
+#define RUBETEC_FAULTS_STR_MAX     2048
 
 void rubetec_msg_handler(uint8_t sock_num, uint8_t* request_data, uint32_t data_len);
 
 void rubetec_task();
 
-typedef struct rubetec_pu_fault_t{
-    char* type;                            // тип ошибки
-    uint8_t param;                         // дополнительный параметр (0 - нет параметра)
-    char* message;                         // доп описание, например: Неисправность линии речевого оповещения (зона) №8
-}rubetec_pu_fault_t;
-
 typedef struct rubetec_pu_state_t {
-    uint8_t pu_id;
-    char* mode;                             // Режим – например Тревога пожар 
-    uint32_t active_inputs_mask;            // активный тревожный вход (номер бита в маске отвечает за вход)
-    uint32_t active_zones_mask;             // активные линии речевого оповещения (номер бита в маске отвечает за линию)
-    rubetec_pu_fault_t faults[RUBETEC_MAX_FAULTS];  // ошибки ПУ (кол-во выбирается #define MAX_FAULTS    5)
-    uint32_t automation_disabled_mask;      // отключена автоматика по входам сигнализации (номер бита в маске отвечает за линию)
-    uint32_t outputs_disabled_mask;         // отключенные линии/зоны оповещения (номер бита в маске отвечает за зону)
-}rubetec_pu_state_t;
+    uint8_t pu_id;                          // Номер ПУ в сети (1..32)
+    const char* mode;                       // Режим строкой: "dejurniy", "sound", "pd", "fire", "mchs", "manual", "manual_pd", "remote"
+    uint32_t active_inputs_mask;            // сработавшие тревожные входы (бит N-1 = вход N)
+    uint32_t active_zones_mask;             // активные линии речевого оповещения (бит N-1 = линия N)
+    const char* faults;                     // тексты неисправностей через запятую, "" если нет
+    uint32_t automation_disabled_mask;      // АВТОМАТИКА ОТКЛЮЧЕНА: линии, которым запрещено включаться на МКК
+    uint32_t outputs_disabled_mask;         // ОТКЛЮЧЕНИЕ: входы, сигнал которых игнорируется
+} rubetec_pu_state_t;
 
 
 //ответы на команду 
@@ -51,8 +48,9 @@ void rubetec_send_acept(uint32_t msg_id);
 //error - тип ошибки. err_msg - доп описание
 void rubetec_send_error(uint32_t msg_id, const char* error, const char* err_msg);
 ////ответ на запрос состояний ПУ
-//timestamp - время. pu_states - массив ПУ запрошенных состояний. cnt - размер этого массива
-void rubetec_send_pu_states(uint32_t msg_id, const char* timestamp, rubetec_pu_state_t* pu_states, uint8_t cnt);
+//pu_states - массив ПУ запрошенных состояний. cnt - размер этого массива.
+//timestamp берётся с RTC контроллера в момент формирования ответа.
+void rubetec_send_pu_states(uint32_t msg_id, rubetec_pu_state_t* pu_states, uint8_t cnt);
 
 
 //// weak функции которые нужно переопределить !!!!

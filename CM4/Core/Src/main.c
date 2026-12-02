@@ -148,13 +148,26 @@ char mki_version[32] = {'\0'};
 char mkk1_version[32] = {'\0'};
 char mkk2_version[32] = {'\0'};
 
+// 1. Запуск оповещения по тревожному входу текущего ПУ.
+//    ПУ в сети одно, поэтому pu_id не используется; корректность input_line
+//    (1..24) проверяется в ws_rubetec (handle_start_alert).
 void rubetec_on_start_alert_rec(uint32_t req_id, uint8_t pu_id, uint8_t input_line){
+    uint8_t line = input_line;
+
+    (void)pu_id;
+
+    cm4core_send_to_CM7_cmd(CORE_CMD_START_ALERT, &line, 1);
+    ulog_fmt(CONM"rubetec: start_alert input:%d"CRLF, input_line);
     rubetec_send_acept(req_id);
 }
 
+// 2. Сброс оповещения (переход в дежурный режим).
 void rubetec_on_reset_rec(uint32_t req_id, uint32_t pu_id_mask){
-   //rubetec_send_acept();
-   rubetec_send_error(req_id, "errEpta", "rubetec_on_reset_rec");
+    (void)pu_id_mask;
+
+    cm4core_send_to_CM7_cmd_only(CORE_CMD_STOP_ALERT);
+    ulog_fmt(CONM"rubetec: reset_alert"CRLF);
+    rubetec_send_acept(req_id);
 }
 
 void rubetec_on_emergency_start(uint32_t req_id, uint32_t pu_id_mask){
@@ -163,32 +176,63 @@ void rubetec_on_emergency_start(uint32_t req_id, uint32_t pu_id_mask){
 }
 
 
+// Тексты неисправностей ПУ одной строкой: "текст1, текст2, ..." ("" если ошибок нет)
+static char * pu_faults_to_str(char * buf, uint16_t buf_size)
+{
+    uint16_t len = 0;
+    int i;
+
+    if ((buf == NULL) || (buf_size == 0)) return buf;
+
+    buf[0] = '\0';
+
+    for (i = 0; i < MAX_FAULTS; i++) {
+        const char * text;
+        uint16_t text_len;
+
+        if (!fault_is_set(i)) continue;
+
+        text = fault2str(i);
+        if (text == NULL) continue;
+
+        text_len = (uint16_t)strlen(text);
+
+        /* место под ", " (если не первый) и завершающий '\0' */
+        if ((uint32_t)len + (len ? 2 : 0) + text_len >= buf_size) break;
+
+        if (len) {
+            buf[len++] = ',';
+            buf[len++] = ' ';
+            buf[len] = '\0';
+        }
+
+        strcpy_s(buf + len, (uint16_t)(buf_size - len), text);
+        len += text_len;
+    }
+
+    return buf;
+}
+
+
 void rubetec_on_get_status(uint32_t req_id, uint32_t pu_id_mask){
-    rubetec_pu_fault_t f1 = {0};
-    f1.type       = "f1";
-    f1.param = 2;
-    f1.message    = "error message1";
+    static char faults_str[RUBETEC_FAULTS_STR_MAX];
+    const pu_full_info_t * info;
+    rubetec_pu_state_t pu;
 
-    rubetec_pu_fault_t f2 = {0};
-    f2.type       = "f2";
-    f2.param = 1;
-    f2.message    = "error message2";
+    (void)pu_id_mask;               // в сети одно ПУ — всегда текущее
 
-    rubetec_pu_state_t pu = {0};  
-    pu.active_inputs_mask       = 0xFF;
-    pu.active_zones_mask        = 0xAA;
-    pu.automation_disabled_mask = 0x44;
-    pu.outputs_disabled_mask    = 0x0;
-    pu.mode   = "mode pu fire";
-    pu.pu_id  = 1;
-    pu.faults[0] = f1;
-    pu.faults[1] = f2;
- 
+    info = get_pu_full_info();      // общий снимок, чтение без блокировок
 
-    rubetec_pu_state_t pus[2] = {0};  
-    pus[0] = pu;
+    memset(&pu, 0, sizeof(pu));
+    pu.pu_id                    = info->pu_id;
+    pu.mode                     = pu_mode2codeEng((pu_mode_t)info->pu_mode);
+    pu.active_inputs_mask       = info->active_inputs_mask;
+    pu.active_zones_mask        = info->active_zones_mask;
+    pu.faults                   = pu_faults_to_str(faults_str, sizeof(faults_str));
+    pu.automation_disabled_mask = info->automation_disabled_mask;
+    pu.outputs_disabled_mask    = info->outputs_disabled_mask;
 
-    rubetec_send_pu_states(req_id, "2026-05-19T10:45:12", pus, 1);
+    rubetec_send_pu_states(req_id, &pu, 1);
 }
 
 void UART_flush(UART_HandleTypeDef *huart) {

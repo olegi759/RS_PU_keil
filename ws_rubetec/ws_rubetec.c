@@ -8,6 +8,7 @@
 
 //#include "ulog.h"
 #include "stm_util.h"
+#include "rtc.h"
 
 #define RUBETEC_CH_REQUEST_BUFF_FULL 0XFFFF
 #define RUBETEC_MAX_REQUEST_BUFF     16
@@ -201,20 +202,22 @@ void rubetec_send_error(uint32_t req_id, const char* error, const char* err_msg)
     send_answer(rub_reqs[req_indx].sock_num);
 }
 
-void rubetec_send_pu_states(uint32_t req_id, 
-                            const char *timestamp,
+void rubetec_send_pu_states(uint32_t req_id,
                             rubetec_pu_state_t *pu_states,
                             uint8_t cnt)
 {
     uint8_t req_indx = get_req_indx_by_id(req_id);
     if (req_indx >= RUBETEC_MAX_REQUEST_BUFF) return;
 
+    /* актуальное время с RTC контроллера на момент формирования ответа */
+    const char *timestamp = rtc_read_datetime_str(TRUE);
+
     JsonWriter w;
     json_writer_init(&w, answer_buf, sizeof(answer_buf));
 
     json_write_object_begin(&w);
 
-    // response_to / request_id / pu_id_mask из исходного запроса
+    // response_to / request_id / pu_id из исходного запроса
     copy_request_fields(rub_reqs[req_indx].req_slice, &w);
 
     // "devices": [ {...}, ... ]
@@ -230,25 +233,11 @@ void rubetec_send_pu_states(uint32_t req_id,
         white_array_by_mask_kv(&w, "active_inputs", pu->active_inputs_mask);
         white_array_by_mask_kv(&w, "active_zones",  pu->active_zones_mask);
 
-        // "faults": [ {"type":..., "message":...}, ... ]
-        // Одна структура rubetec_pu_fault_t = одна запись в массиве.
-        json_write_array_begin_k(&w, "faults");
-        for (uint8_t f = 0; f < RUBETEC_MAX_FAULTS; ++f) {
-            rubetec_pu_fault_t *fault = &pu->faults[f];
+        // "faults": "текст ошибки, текст ошибки" — одна строка через запятую
+        json_write_str_kv(&w, "faults", (pu->faults != NULL) ? pu->faults : "");
 
-            // Пустой слот: type == NULL или пустая строка
-            if (fault->type == NULL || fault->type[0] == '\0') continue;
-
-            json_write_object_begin(&w);
-            json_write_str_kv(&w, "type",    fault->type);
-            json_write_int_kv(&w, "param",    fault->param);
-            json_write_str_kv(&w, "message", fault->message);
-            json_write_object_end(&w);
-        }
-        json_write_array_end(&w);
-
-        white_array_by_mask_kv(&w, "automation_disabled_mask", pu->automation_disabled_mask);
-        white_array_by_mask_kv(&w, "outputs_disabled_mask",    pu->outputs_disabled_mask);
+        white_array_by_mask_kv(&w, "automation_disabled", pu->automation_disabled_mask);
+        white_array_by_mask_kv(&w, "outputs_disabled",    pu->outputs_disabled_mask);
 
         json_write_object_end(&w);
     }

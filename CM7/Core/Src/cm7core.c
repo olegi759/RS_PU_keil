@@ -48,6 +48,8 @@ void mkk_change_insig_lin(void)
 		if (mkk_insig_lin_replay.insig[i] == MKK_INSIG_STATE_NORM_YES_SIGNAL) SETBIT(fire_lines_insig, i);
 	}
 
+	pu_inputs_publish();
+
 
 	if ( (pu_mode < PU_MODE_VESHANIE_POJAR) && pu_get_fire_lines()) {
 
@@ -188,7 +190,10 @@ void cm7_console_rcv(char * msg)
 		ptr = strright(ptr, strlen(ptr), " ");
 
 		if (ival == PU_MODE_VESHANIE_POJAR) {
-			if (ptr) fire_lines_imit = str2ul(ptr);
+			if (ptr) {
+				fire_lines_imit = str2ul(ptr);
+				pu_inputs_publish();
+			}
 		}
 
 		if (ival == PU_MODE_VESHANIE_PD) {
@@ -307,6 +312,12 @@ void cm7core_rcv_from_CM4(uint8_t * packet, uint16_t packet_len)
 		case CORE_CMD_PD_I2C_RECV:
 			/* packet received from I2C2 line - same ring logic as UART4/UART7 */
 			uart4_uart7_rcv(UART_LINE_I2C2, &packet[1], packet_len - 1);
+		break;
+		case CORE_CMD_START_ALERT:
+			pu_start_alert_line(packet[1]);
+		break;
+		case CORE_CMD_STOP_ALERT:
+			pu_stop_alert();
 		break;
 		case CORE_CMD_CHANGE_FAULTS:
 			memcpy(faults, &packet[1], MIN(sizeof(faults), (packet_len - 1)));
@@ -605,6 +616,11 @@ const char * cm7_mkk_get_start_state_str(uint8_t line_number)
 void cm7core_init(void)
 {
 	shared_memory_init();
+
+	/* CM7 уже знает свои поля, но CM4 после (пере)старта должен заново
+	   опубликовать свои: pu_id, active_zones_mask, faults[]. Команда встанет
+	   в очередь и будет обработана CM4 сразу после его инициализации. */
+	cm7core_send_to_CM4_cmd_only(CORE_CMD_PU_FULL_INFO_RESYNC);
 }
 
 void filelog(char * str)

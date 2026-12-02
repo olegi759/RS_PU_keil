@@ -14,6 +14,7 @@
 #include "setting_data.h"
 #include <string.h>
 #include <stdio.h>
+#include <stddef.h>
 #include "mkk_data.h"
 #include "fault_data.h"
 #include "logfile_util.h"
@@ -42,10 +43,61 @@ mkk_insig_lin_replay_t mkk_insig_lin_replay = {0};
 uint32_t stm32_uid[3] = {0};
 
 
+/* ---- раскладка pu_full_info_t ------------------------------------------
+   Структура лежит в разделяемой памяти и читается с двух ядер, поэтому
+   её layout обязан совпадать в обеих сборках, а все 32-битные поля должны
+   быть выровнены по 4 байта (иначе запись не атомарна). Проверки ниже
+   ломают компиляцию, если кто-то переставит поля или изменит MAX_FAULTS. */
+typedef char pu_full_info_size_check[(sizeof(pu_full_info_t) == 44) ? 1 : -1];
+typedef char pu_full_info_faults_check[(PU_FULL_INFO_FAULTS_BYTES == (MAX_FAULTS / 8)) ? 1 : -1];
+typedef char pu_full_info_off_id_check[(offsetof(pu_full_info_t, pu_id) == 0) ? 1 : -1];
+typedef char pu_full_info_off_mode_check[(offsetof(pu_full_info_t, pu_mode) == 4) ? 1 : -1];
+typedef char pu_full_info_off_inp_check[(offsetof(pu_full_info_t, active_inputs_mask) == 8) ? 1 : -1];
+typedef char pu_full_info_off_zones_check[(offsetof(pu_full_info_t, active_zones_mask) == 12) ? 1 : -1];
+typedef char pu_full_info_off_faults_check[(offsetof(pu_full_info_t, faults) == 16) ? 1 : -1];
+typedef char pu_full_info_off_auto_check[(offsetof(pu_full_info_t, automation_disabled_mask) == 32) ? 1 : -1];
+typedef char pu_full_info_off_out_check[(offsetof(pu_full_info_t, outputs_disabled_mask) == 36) ? 1 : -1];
+typedef char pu_full_info_off_magic_check[(offsetof(pu_full_info_t, magic) == 40) ? 1 : -1];
+
+
+/* Полный снимок состояния ПУ: чтение без блокировок.
+   Каждое поле пишет ровно одно ядро (см. pu_full_info.h). */
+const pu_full_info_t * get_pu_full_info(void)
+{
+	return &sm->pu;
+}
+
+
+void pu_info_set_mode(pu_mode_t mode)
+{
+	sm->pu.pu_mode = (uint32_t)mode;
+}
+
+
+void pu_info_set_inputs(uint32_t inputs)
+{
+	sm->pu.active_inputs_mask = inputs & 0x00FFFFFFUL;
+}
+
+
+void pu_info_set_options(uint32_t automation_disabled_mask, uint32_t outputs_disabled_mask)
+{
+	sm->pu.automation_disabled_mask = automation_disabled_mask & 0x00FFFFFFUL;
+	sm->pu.outputs_disabled_mask = outputs_disabled_mask & 0x00FFFFFFUL;
+}
+
+
 void shared_memory_init(void)
 {
 	  ringbuff_init(&sm->rb_cm7_to_cm4, sm->rb_cm7_to_cm4_data, sizeof(sm->rb_cm7_to_cm4_data));
 	  ringbuff_init(&sm->rb_cm4_to_cm7, sm->rb_cm4_to_cm7_data, sizeof(sm->rb_cm4_to_cm7_data));
+
+	  /* Полный снимок состояния ПУ. Вызывается только с CM7, до старта CM4
+	     (CM7 main.c: cm7core_init() -> release CM4), поэтому мусора после
+	     включения питания никто не увидит. */
+	  memset(&sm->pu, 0, sizeof(sm->pu));
+	  sm->pu.pu_mode = (uint32_t)PU_MODE_DEJURNIY;
+	  sm->pu.magic = PU_FULL_INFO_MAGIC;
 }
 
 char * get_date_time_str(void)
@@ -244,6 +296,38 @@ const char * pu_mode2str(pu_mode_t mode)
 		default: return "НЕИЗЕСТНО";
 	}
 
+}
+
+//Из pu_mode_t в числовой код протокола (стабильная нумерация 1..8)
+uint8_t pu_mode2code(pu_mode_t mode)
+{
+	switch (mode) {
+		case PU_MODE_DEJURNIY: return 1;
+		case PU_MODE_ZVUKOVOE_VESHANIE: return 2;
+		case PU_MODE_VESHANIE_PD: return 3;
+		case PU_MODE_VESHANIE_POJAR: return 4;
+		case PU_MODE_VESHANIE_MCHS: return 5;
+		case PU_MODE_RUCHNOI_PUSK_PD: return 6;
+		case PU_MODE_RUCHNOI_PUSK: return 7;
+		case PU_MODE_UPRAVLENIE_DRUGIMI_PU: return 8;
+		default: return 0;
+	}
+}
+
+//Из pu_mode_t в строку для JSON
+const char * pu_mode2codeEng(pu_mode_t mode)
+{
+	switch (mode) {
+		case PU_MODE_DEJURNIY: return "dejurniy";
+		case PU_MODE_ZVUKOVOE_VESHANIE: return "sound";
+		case PU_MODE_VESHANIE_PD: return "pd";
+		case PU_MODE_VESHANIE_POJAR: return "fire";
+		case PU_MODE_VESHANIE_MCHS: return "mchs";
+		case PU_MODE_RUCHNOI_PUSK_PD: return "manual_pd";
+		case PU_MODE_RUCHNOI_PUSK: return "manual";
+		case PU_MODE_UPRAVLENIE_DRUGIMI_PU: return "remote";
+		default: return "unknown";
+	}
 }
 
 //Из pu_mode_t в цвет
