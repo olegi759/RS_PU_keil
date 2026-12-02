@@ -512,24 +512,27 @@ uint32_t get_pojar_enable_lines(uint32_t fire_lines, uint8_t uo_fire)
 	return lines;
 }
 
-/* Enable notification lines for NEW active fire inputs. Lines enabled earlier are never
-   switched off (also when an input disappears or a fire_lines_imit bit goes 1 -> 0). */
+/* Keep the notification lines strictly per the table of the current level:
+   only the lines marked for the active inputs stay enabled, everything else
+   is switched off. */
 uint32_t pu_pojar_apply_new_lines(uint32_t fire_lines, uint8_t uo_fire)
 {
-	uint32_t new_bits, new_lines;
+	uint32_t inputs, lines;
 
-	new_bits = fire_lines & (~pu_pojar_handled);
-	if (!new_bits) return pu_pojar_lines;
+	/* Strict table compliance: the enabled set is always exactly the lines of
+	   the current level for the active inputs. Lines that are not marked in
+	   this level's table are switched off (also when an input disappears). */
+	inputs = fire_lines ? fire_lines : pu_pojar_handled;
+	lines = get_pojar_enable_lines(inputs, uo_fire) & 0x00FFFFFF;
 
-	pu_pojar_handled |= new_bits;
-	new_lines = get_pojar_enable_lines(new_bits, uo_fire);
+	pu_pojar_handled |= fire_lines;
 
-	if (new_lines) {
-		pu_pojar_lines |= new_lines;
-		pu_enable_sound_lines(pu_pojar_lines);
-		ulog_fmt(CONM"pu: new fire inputs:%s lines:%s enabled:%s"CRLF,
-		         u24l2bitstr(new_bits), u24l2bitstr(new_lines), u24l2bitstr(pu_pojar_lines));
-	}
+	if (lines == pu_pojar_lines) return pu_pojar_lines;
+
+	pu_pojar_lines = lines;
+	pu_enable_sound_lines(pu_pojar_lines);
+	ulog_fmt(CONM"pu: fire inputs:%s -> lines:%s"CRLF, u24l2bitstr(inputs), u24l2bitstr(pu_pojar_lines));
+
 	return pu_pojar_lines;
 }
 
@@ -545,9 +548,11 @@ void pu_start_translation_pojar_after_delay(void)
 	}
 	else {
 		timers_delete(pu_start_translation_pojar_after_delay);
-		pojar_enable_lines = get_pojar_enable_lines(pu_get_fire_lines(), pu_uo_fire);
+		/* Strict table: this level enables only the lines marked in the table
+		   for the active inputs, lines that are not marked are switched off. */
+		pojar_enable_lines = get_pojar_enable_lines(pu_get_fire_lines() ? pu_get_fire_lines() : pu_pojar_handled, pu_uo_fire);
 		pu_pojar_handled |= pu_get_fire_lines();   /* all current inputs are processed */
-		pu_pojar_lines |= pojar_enable_lines;      /* lines are accumulated, never disabled */
+		pu_pojar_lines = pojar_enable_lines;
 		pu_enable_sound_lines(pu_pojar_lines);
 		ulog_fmt(CONM"pu: start translation pojar uo:%d file:%s"CRLF, pu_uo_fire, setting.mode_fire[pu_uo_fire].file);
 
