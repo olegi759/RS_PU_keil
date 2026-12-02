@@ -37,6 +37,25 @@ static void cm4core_pu_full_info_publish(void);
 uint32_t cm4_core_ping_tick = 0;
 
 //РЈСЃС‚Р°РЅРѕРІРєР° С‚СЂР°РЅСЃР»РёСЂСѓСЋС‰РёС… Р»РёРЅРёР№ РЅР° РњРљРљ
+/* Option marking overlay for the line LEDs (automation off / disconnect) */
+static uint32_t mki_option_lines_mask = 0;
+static uint8_t  mki_option_lines_color = 0;
+
+/* Paint the notification lines and put the option marking on top of them */
+static void cm4core_paint_leds(void)
+{
+	int i;
+
+	mki_enable_led_from_lines(pu_enable_lines, pu_mode2ledcolor(pu_mode));
+
+	if ((pu_option != PU_OPTION_NONE) && mki_option_lines_mask) {
+		for (i = 0; i < 24; i++) {
+			if (GETBIT(mki_option_lines_mask, i)) mki_set_small_led((uint8_t)(i + 1), mki_option_lines_color);
+		}
+		mki_send_small_leds();
+	}
+}
+
 void cm4core_enable_lines(uint32_t lines)
 {
 	int i;
@@ -72,10 +91,8 @@ void cm4core_enable_lines(uint32_t lines)
 	pu_enable_lines = res;
 	sm->pu.active_zones_mask = res & 0x00FFFFFFUL;   /* фактически включённые линии -> общий снимок */
 
-	if (pu_option == PU_OPTION_NONE) {
-
-		mki_enable_led_from_lines(pu_enable_lines, pu_mode2ledcolor(pu_mode));
-	}
+	/* Notification lines are always shown; the option marking is put on top */
+	cm4core_paint_leds();
 
 	cm4core_send_to_CM7_cmd(CORE_CMD_SET_ENABLE_LINES_RESULT, (uint8_t * )&pu_enable_lines, sizeof(pu_enable_lines));
 
@@ -284,7 +301,15 @@ void cm4core_rcv_from_CM7(uint8_t * packet, uint16_t packet_len)
 		case CORE_CMD_MKI_PAINT_LED_FROM_LINES:
 			uival = 0;
 			memcpy(&uival, &packet[1], sizeof(uival));
-			mki_enable_led_from_lines(uival, packet[5]);
+			if (pu_option != PU_OPTION_NONE) {
+				/* option marking: keep the notification lines visible, marking on top */
+				mki_option_lines_mask = uival;
+				mki_option_lines_color = packet[5];
+				cm4core_paint_leds();
+			}
+			else {
+				mki_enable_led_from_lines(uival, packet[5]);
+			}
 		break;
 
 		case CORE_CMD_MKI_SET_LED:
