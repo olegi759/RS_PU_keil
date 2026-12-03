@@ -300,11 +300,11 @@ void default_setting(void)
 	//uids[2] = HAL_GetUIDw2();
 
 	uid = rand();                  
-	//snprintf(mac_str, sizeof(mac_str), "8A:EF:%02X:%02X:%02X:%02X", (uid >> 24) & 0xFF, (uid >> 16) & 0xFF, (uid >> 8) & 0xFF, uid & 0xFF);
-	//ulog_fmt("def mac: %s"CRLF, mac_str);
-	memcpy(setting.chipsNetInfo[0].mac, str2mac("8A:EF:77:95:C1:84"), sizeof(setting.chipsNetInfo[0].mac));
-	//memcpy(setting.chipsNetInfo[0].mac, str2mac(mac_str), sizeof(setting.chipsNetInfo[0].mac));
-	setting.chipsNetInfo[0].dhcp = FALSE; //TRUE;
+	snprintf(mac_str, sizeof(mac_str), "8A:EF:%02X:%02X:%02X:%02X", (uid >> 24) & 0xFF, (uid >> 16) & 0xFF, (uid >> 8) & 0xFF, uid & 0xFF);
+	ulog_fmt("def mac: %s"CRLF, mac_str);
+	//memcpy(setting.chipsNetInfo[0].mac, str2mac("8A:EF:77:95:C1:84"), sizeof(setting.chipsNetInfo[0].mac));
+	memcpy(setting.chipsNetInfo[0].mac, str2mac(mac_str), sizeof(setting.chipsNetInfo[0].mac));
+	setting.chipsNetInfo[0].dhcp = TRUE;//FALSE; //TRUE;
 	//setting.ip = str2ip("192.168.0.84");
 	setting.chipsNetInfo[0].ip = str2ip("192.168.0.117");
 	setting.chipsNetInfo[0].gw = str2ip("192.168.0.1");
@@ -314,10 +314,10 @@ void default_setting(void)
 
 	uid = rand();
 	snprintf(mac_str, sizeof(mac_str), "8A:EF:%02X:%02X:%02X:%02X", (uid >> 24) & 0xFF, (uid >> 16) & 0xFF, (uid >> 8) & 0xFF, uid & 0xFF);
-	//ulog_fmt("def mac: %s"CRLF, mac_str);
-	memcpy(setting.chipsNetInfo[1].mac, str2mac("8A:EF:77:19:C1:47"), sizeof(setting.chipsNetInfo[1].mac));
-	//memcpy(setting.chipsNetInfo[1].mac, str2mac(mac_str), sizeof(setting.chipsNetInfo[1].mac));
-	setting.chipsNetInfo[1].dhcp = FALSE; //TRUE;
+	ulog_fmt("def mac: %s"CRLF, mac_str);
+	//memcpy(setting.chipsNetInfo[1].mac, str2mac("8A:EF:77:19:C1:47"), sizeof(setting.chipsNetInfo[1].mac));
+	memcpy(setting.chipsNetInfo[1].mac, str2mac(mac_str), sizeof(setting.chipsNetInfo[1].mac));
+	setting.chipsNetInfo[1].dhcp = TRUE;//FALSE; //TRUE;
 	//setting.ip = str2ip("192.168.0.84");
 	setting.chipsNetInfo[1].ip = str2ip("192.168.0.118");
 	setting.chipsNetInfo[1].gw = str2ip("192.168.0.1");
