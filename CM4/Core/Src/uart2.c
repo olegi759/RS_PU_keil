@@ -37,6 +37,27 @@ static uint32_t uart2_tick = 10;
 
 static uint32_t uart2_send_tick = 0;
 
+/* --- счётчики приёма (диагностика, печатаются раз в 10 с) ----------------- */
+static volatile uint32_t u2_rx_evt_cnt = 0;		// вызовов HAL_UART2_RxEventCallback
+static volatile uint32_t u2_rcv_cnt = 0;		// кадров дошло до uart2_rcv
+static volatile uint32_t u2_err_cnt = 0;		// ошибок линии (ErrorCallback)
+static volatile uint32_t u2_push_fail_cnt = 0;	// dynamic_buf_push не принял кадр
+static volatile uint32_t u2_start_ok = 0;		// успешных взводов приёма
+static volatile uint32_t u2_start_busy = 0;		// взвод вернул HAL_BUSY
+static volatile uint32_t u2_start_err = 0;		// взвод вернул HAL_ERROR
+static volatile uint32_t u2_stuck_cnt = 0;		// взвод не удался, а RxState не READY
+static volatile uint32_t u2_last_st = 0;		// последний статус взвода
+static BOOL u2_start_failed = FALSE;			// последний взвод не удался
+static uint32_t u2_start_fail_tick = 0;			// когда был последний неудачный взвод
+static volatile uint32_t u2_wd_cnt = 0;			// срабатываний сторожевого таймера приёма
+static volatile uint32_t u2_rx_healthy_tick = 0;	// когда приём последний раз был исправен
+
+#if U2_RX_DMA
+extern DMA_HandleTypeDef hdma_usart2_rx;
+#endif
+
+static void u2_print_stat(void);
+
 
 /* ---------------------------------------------------------------------------
    Трассировка кадров UART2 — для сравнения сборок "до/после" по логу.
@@ -165,13 +186,116 @@ uart2_mux_t uart2_get_mux(void)
 
 void HAL_UART2_RxEventCallback(uint16_t Size)
 {
+	u2_rx_evt_cnt++;
 
-	uart2_rx_buf[Size] = uart2_get_mux();
+	if (Size == 0) {
+		uart2_rx_start();
+		return;
+	}
+
+	if (Size >= MAX_UART2_PACKET_SIZE) Size = MAX_UART2_PACKET_SIZE - 1;
+
+	uart2_rx_buf[Size] = (uint16_t)uart2_get_mux();
 
 	uart2_dyn_buf.busy = TRUE;
-	dynamic_buf_push(&uart2_dyn_buf, uart2_rx_buf, Size * 2 + 2);
+	if (!dynamic_buf_push(&uart2_dyn_buf, uart2_rx_buf, Size * 2 + 2)) u2_push_fail_cnt++;
 	uart2_dyn_buf.busy = FALSE;
 
+	uart2_rx_start();	// перевзвод приёма на следующий кадр
+}
+
+
+// Взвести приём. Вызывается один раз на старте, затем из колбэка приёма
+// и из главного цикла как восстановление после ошибок линии.
+// Если приём уже идёт (RxState != READY), вызов ничего не делает.
+void uart2_rx_start(void)
+{
+	HAL_StatusTypeDef st;
+	static BOOL first = TRUE;
+
+	if (first) {
+		first = FALSE;
+		u2_print_stat();		// строка конфигурации сразу после старта
+	}
+
+	if (huart2.RxState != HAL_UART_STATE_READY) return;
+
+	/* После неудачного взвода не дёргаем HAL каждый проход главного цикла:
+	   иначе получаются миллионы попыток в секунду и главный цикл встаёт. */
+	if (u2_start_failed && (HAL_DiffTick(u2_start_fail_tick) < 100U)) return;
+
+#if U2_RX_DMA
+	st = HAL_UARTEx_ReceiveToIdle_DMA(&huart2, (uint8_t *)uart2_rx_buf, MAX_UART2_PACKET_SIZE - 1);
+#else
+	st = HAL_UARTEx_ReceiveToIdle_IT(&huart2, (uint8_t *)uart2_rx_buf, MAX_UART2_PACKET_SIZE - 1);
+#endif
+
+	u2_last_st = (uint32_t)st;
+
+	if (st == HAL_OK) {
+		u2_start_ok++;
+		u2_start_failed = FALSE;
+	}
+	else {
+		if (st == HAL_BUSY) u2_start_busy++;
+		else u2_start_err++;
+
+		u2_start_failed = TRUE;
+		u2_start_fail_tick = HAL_GetTick();
+	}
+
+	if ((st != HAL_OK) && (huart2.RxState != HAL_UART_STATE_READY)) u2_stuck_cnt++;
+}
+
+
+/* Приём в рабочем состоянии? Проверяем не только софтовое состояние HAL,
+   но и железо: иначе залипший RxState=BUSY_RX выглядит как норма. */
+static BOOL u2_rx_is_healthy(void)
+{
+	if (huart2.RxState != HAL_UART_STATE_BUSY_RX) return FALSE;
+
+#if U2_RX_DMA
+	if (READ_BIT(USART2->CR3, USART_CR3_DMAR) == 0U) return FALSE;
+	if ((DMA2_Stream4->CR & DMA_SxCR_EN) == 0U) return FALSE;
+#else
+	if (READ_BIT(USART2->CR1, USART_CR1_RXNEIE_RXFNEIE) == 0U) return FALSE;
+#endif
+
+	return TRUE;
+}
+
+
+/* Сторож приёма USART2. Вызывается из главного цикла.
+   Норма: приём взведён (BUSY_RX + DMAR + поток включён) - просто отмечаем время.
+   Если приём неисправен дольше U2_RX_WD_MS, принудительно сбрасываем HAL и
+   взводим заново. Это единственный путь восстановления после залипания
+   (колбэков в таком состоянии уже не будет). */
+void uart2_rx_watchdog(void)
+{
+	if (u2_rx_is_healthy()) {
+		u2_rx_healthy_tick = HAL_GetTick();
+		return;
+	}
+
+	if (HAL_DiffTick(u2_rx_healthy_tick) < U2_RX_WD_MS) return;
+
+	u2_wd_cnt++;
+
+	(void)HAL_UART_AbortReceive(&huart2);
+#if U2_RX_DMA
+	(void)HAL_DMA_Abort(&hdma_usart2_rx);
+#endif
+
+	/* Снимаем возможное залипание состояния HAL: без этого повторный взвод
+	   не пройдёт, а приём останется мёртвым до перезагрузки. */
+	huart2.RxState = HAL_UART_STATE_READY;
+	huart2.ReceptionType = HAL_UART_RECEPTION_STANDARD;
+	huart2.ErrorCode = HAL_UART_ERROR_NONE;
+
+	u2_start_failed = FALSE;	/* сторож не должен упираться в тормоз повторов */
+	uart2_rx_start();
+
+	u2_rx_healthy_tick = HAL_GetTick();
 }
 
 
@@ -193,8 +317,12 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 	if (diff < 50) {
 		HAL_Delay(50 - diff);
 	}
+#if U2_RX_DMA
+	HAL_UART_AbortTransmit_IT(&huart2);
+#else
 	HAL_UART_AbortReceive_IT(&huart2);
 	HAL_UART_AbortTransmit_IT(&huart2);
+#endif
 
 	uart2_set_mux(mux);
 
@@ -205,7 +333,12 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 
 	uart2_send_tick = HAL_GetTick();
 
-	HAL_UARTEx_ReceiveToIdle_IT(&huart2, (uint8_t *)uart2_rx_buf, MAX_UART2_PACKET_SIZE);
+#if U2_RX_DMA
+	// Приём не перевзводится: он постоянно вооружён на DMA и перевзводится
+	// из HAL_UART2_RxEventCallback после каждого кадра.
+#else
+	uart2_rx_start();	// старый путь: приём перевзводится после отправки
+#endif
 
 
 #ifdef DEBUG_UART2
@@ -231,6 +364,8 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 
 void uart2_rcv(uint16_t mux, uint16_t * packet, uint16_t packet_len)
 {
+	u2_rcv_cnt++;
+
 #if U2_TRACE
 	u2_trace('R', (uint8_t)mux, packet, packet_len);
 #endif
@@ -334,6 +469,45 @@ void uart2_task_tx(void)
 */
 
 
+/* Диагностика приёма: печатается раз в 10 с вместе с опросом МУП. */
+static void u2_print_stat(void)
+{
+	uint16_t ndtr = 0;
+	uint32_t dma_en = 0;
+	uint32_t dma_lisr = 0;
+
+#if U2_RX_DMA
+	ndtr = (uint16_t)DMA2_Stream4->NDTR;
+	dma_en = ((DMA2_Stream4->CR & DMA_SxCR_EN) != 0U) ? 1U : 0U;
+	dma_lisr = DMA2->HISR & 0x3FU;		/* флаги потока 4: FE/DME/TE/HT/TC */
+#endif
+
+	ulog_fmt(CONM"U2 cfg dma=%d tr=%d arm=%d dm=%d en=%lu ndtr=%u lisr=%02lX ec=%lu"CRLF,
+			U2_RX_DMA, U2_TRACE,
+			(huart2.RxState == HAL_UART_STATE_BUSY_RX) ? 1 : 0,
+			(READ_BIT(USART2->CR3, USART_CR3_DMAR) != 0U) ? 1 : 0,
+			(unsigned long)dma_en, (unsigned int)ndtr,
+			(unsigned long)dma_lisr, (unsigned long)huart2.ErrorCode);
+
+	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu"CRLF,
+			(unsigned long)u2_rx_evt_cnt, (unsigned long)u2_rcv_cnt,
+			(unsigned long)u2_err_cnt, (unsigned long)u2_push_fail_cnt,
+			(unsigned long)u2_start_ok, (unsigned long)u2_start_busy,
+			(unsigned long)u2_start_err, (unsigned long)u2_stuck_cnt,
+			(unsigned long)u2_last_st, (unsigned long)u2_wd_cnt);
+}
+
+void uart2_error_cb(void)
+{
+	u2_err_cnt++;
+
+	/* После ошибки линии приём уже мёртв, а колбэков больше не будет.
+	   Сдвигаем метку здоровья в прошлое: сторож перезапустит приём на
+	   ближайшем проходе главного цикла, а не через U2_RX_WD_MS. */
+	u2_rx_healthy_tick = HAL_GetTick() - U2_RX_WD_MS;
+}
+
+
 //раз в 50 мс
 void uart2_task_tx(void)
 {
@@ -357,6 +531,7 @@ void uart2_task_tx(void)
 
 	if (uart2_tick == 198) { //10 сек МУП
 		//ulog("Send MUP"CRLF);
+		u2_print_stat();
 		mup_send_query();
 	}
 	else if ((uart2_tick == 40) ||  (uart2_tick == 120)) { //МКК 1

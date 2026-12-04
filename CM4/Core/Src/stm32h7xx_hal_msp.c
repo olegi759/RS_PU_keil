@@ -21,11 +21,13 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 /* USER CODE BEGIN Includes */
-
+#include "uart2.h"		/* U2_RX_DMA: приём USART2 через DMA или прерывания */
 /* USER CODE END Includes */
 extern DMA_HandleTypeDef hdma_spi6_rx;
 
 extern DMA_HandleTypeDef hdma_spi6_tx;
+
+extern DMA_HandleTypeDef hdma_usart2_rx;
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN TD */
@@ -490,6 +492,38 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
     GPIO_InitStruct.Alternate = GPIO_AF7_USART2;
     HAL_GPIO_Init(UART_S_TX_GPIO_Port, &GPIO_InitStruct);
+
+    /* USART2 DMA Init */
+#if U2_RX_DMA
+    /* USART2_RX Init: 9-битный режим, поэтому память и периферия - HALFWORD.
+
+       ВАЖНО: DMA1/DMA2 - общие для CM4 и CM7 (домен D2), аппаратной защиты нет.
+       CM7 занимает в DMA1 все 8 потоков: 0 - SAI2_B (ЦАП), 1 - ADC1,
+       2/3 - UART4, 4/5 - UART5, 6/7 - UART7; в DMA2 - 0/1 UART8, 2/3 USART1,
+       6/7 USART3. Поэтому CM4 обязан брать только свободные DMA2_Stream4/5.
+       DMA1_Stream0 использовать нельзя: старт звука на CM7 переконфигурирует
+       поток (NDTR=3840) и приём USART2 умирает. */
+    hdma_usart2_rx.Instance = DMA2_Stream4;
+    hdma_usart2_rx.Init.Request = DMA_REQUEST_USART2_RX;
+    hdma_usart2_rx.Init.Direction = DMA_PERIPH_TO_MEMORY;
+    hdma_usart2_rx.Init.PeriphInc = DMA_PINC_DISABLE;
+    hdma_usart2_rx.Init.MemInc = DMA_MINC_ENABLE;
+    hdma_usart2_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    hdma_usart2_rx.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+    hdma_usart2_rx.Init.Mode = DMA_NORMAL;
+    hdma_usart2_rx.Init.Priority = DMA_PRIORITY_HIGH;
+    hdma_usart2_rx.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+    if (HAL_DMA_Init(&hdma_usart2_rx) != HAL_OK)
+    {
+      Error_Handler();
+    }
+
+    __HAL_LINKDMA(huart,hdmarx,hdma_usart2_rx);
+
+    /* DMA2_Stream4 interrupt Init */
+    HAL_NVIC_SetPriority(DMA2_Stream4_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(DMA2_Stream4_IRQn);
+#endif /* U2_RX_DMA */
 
     /* USART2 interrupt Init */
     HAL_NVIC_SetPriority(USART2_IRQn, 0, 0);

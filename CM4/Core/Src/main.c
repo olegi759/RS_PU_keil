@@ -100,6 +100,8 @@ SPI_HandleTypeDef hspi6;
 DMA_HandleTypeDef hdma_spi6_rx;
 DMA_HandleTypeDef hdma_spi6_tx;
 
+DMA_HandleTypeDef hdma_usart2_rx;
+
 TIM_HandleTypeDef htim7;
 
 UART_HandleTypeDef huart2;
@@ -261,6 +263,8 @@ void UART_flush(UART_HandleTypeDef *huart) {
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
 	UART_flush(huart);
+
+	if (huart == &huart2) uart2_error_cb();
 	//fulog("Err"CRLF);
 }
 
@@ -726,6 +730,9 @@ int main(void)
 
 
 
+  uart2_set_mux(UART2_MUX_EXT1);
+  uart2_rx_start();		// постоянный приём USART2 на DMA
+
   mki_send_reboot();
   HAL_Delay(100);
   mkk_send_reboot(UART2_MUX_MKKL_1);
@@ -964,6 +971,8 @@ int main(void)
 
 	  uart2_task_rx(); //МКИ МКК МУП
 	  uart6_task_rx(); //ПД УМ
+
+	  uart2_rx_watchdog();	// сторож приёма USART2
 
 
 
