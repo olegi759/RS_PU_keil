@@ -38,6 +38,89 @@ static uint32_t uart2_tick = 10;
 static uint32_t uart2_send_tick = 0;
 
 
+/* ---------------------------------------------------------------------------
+   Трассировка кадров UART2 — для сравнения сборок "до/после" по логу.
+
+   Вывод идёт в неблокирующее кольцо софт-UART (2048 байт, разбирается в
+   прерывании TIM7), поэтому на тайминги транспорта трасса не влияет.
+
+   Формат строки:
+     R2 <seq> <mux> <len> <crc16>     принятый кадр
+     T2 <seq> <mux> <len> <crc16>     переданный кадр (U2_TRACE_TX)
+
+   mux: 0 = МКИ, 1 = МКК1, 2 = МКК2, 3 = МУП
+   crc16 - CRC-16/CCITT по младшим 8 битам слов кадра (для отпечатка).
+
+   U2_TRACE_FULL = 1 добавляет hex-дамп всех 9-битных слов кадра.
+   --------------------------------------------------------------------------- */
+#define U2_TRACE			1
+#define U2_TRACE_TX			0
+#define U2_TRACE_FULL		0
+
+#if U2_TRACE
+static uint16_t u2_trace_seq = 0;
+
+static uint16_t u2_trace_crc(const uint16_t * pkt, uint16_t len)
+{
+	static uint8_t bytes[MAX_UART2_PACKET_SIZE];
+	uint16_t i;
+
+	if (len > MAX_UART2_PACKET_SIZE) len = MAX_UART2_PACKET_SIZE;
+
+	for (i = 0; i < len; i++) bytes[i] = (uint8_t)(pkt[i] & 0xFF);
+
+	return Crc16(bytes, len);
+}
+
+#if U2_TRACE_FULL
+static void u2_trace_hex(char * out, const uint16_t * pkt, uint16_t len)
+{
+	static const char hex_digit[] = "0123456789ABCDEF";
+	uint16_t i, n = 0;
+
+	if (len > MAX_UART2_PACKET_SIZE) len = MAX_UART2_PACKET_SIZE;
+
+	for (i = 0; i < len; i++) {
+		out[n++] = hex_digit[(pkt[i] >> 8) & 0x01];
+		out[n++] = hex_digit[(pkt[i] >> 4) & 0x0F];
+		out[n++] = hex_digit[pkt[i] & 0x0F];
+		out[n++] = ' ';
+	}
+
+	out[n] = '\0';
+}
+#endif
+
+static void u2_trace(char dir, uint8_t mux, const uint16_t * pkt, uint16_t len)
+{
+	uint16_t crc;
+
+	if ((pkt == NULL) || (len == 0)) return;
+
+	crc = u2_trace_crc(pkt, len);
+
+	u2_trace_seq++;
+	if (u2_trace_seq == 0) u2_trace_seq = 1;
+
+#if U2_TRACE_FULL
+	{
+		static char hex[MAX_UART2_PACKET_SIZE * 4 + 1];
+
+		u2_trace_hex(hex, pkt, len);
+
+		ulog_fmt("%c2 %u %u %u %04X %s" CRLF, dir,
+				(unsigned int)u2_trace_seq, (unsigned int)mux,
+				(unsigned int)len, (unsigned int)crc, hex);
+	}
+#else
+	ulog_fmt("%c2 %u %u %u %04X" CRLF, dir,
+			(unsigned int)u2_trace_seq, (unsigned int)mux,
+			(unsigned int)len, (unsigned int)crc);
+#endif
+}
+#endif /* U2_TRACE */
+
+
 /*
 uint16_t * uart2_get_tx_buf(void)
 {
@@ -102,6 +185,10 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 
 	if (!packet || !packet_len) return;
 
+#if U2_TRACE && U2_TRACE_TX
+	u2_trace('T', (uint8_t)mux, packet, packet_len);
+#endif
+
 	diff = HAL_DiffTick(uart2_send_tick);
 	if (diff < 50) {
 		HAL_Delay(50 - diff);
@@ -144,6 +231,10 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 
 void uart2_rcv(uint16_t mux, uint16_t * packet, uint16_t packet_len)
 {
+#if U2_TRACE
+	u2_trace('R', (uint8_t)mux, packet, packet_len);
+#endif
+
 #ifdef DEBUG_UART2
 
 #ifdef DEBUG_UART2_CMD_ONLY
