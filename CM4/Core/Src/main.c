@@ -39,6 +39,7 @@
 #include "mki.h"
 #include "mkk.h"
 #include "mup.h"
+#include "uart2.h"
 #include "shared_memory.h"
 #include "dhcp.h"
 #include "httpServer.h"

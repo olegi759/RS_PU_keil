@@ -14,19 +14,20 @@
 #define MAX_UART2_PACKET_SIZE	100
 
 /* Приём USART2:
-   1 - через DMA (новый путь, постоянный приём, без AbortReceive);
+   1 - через DMA (постоянный приём, без AbortReceive);
    0 - через прерывания (старый путь, полный откат).
    Переключатель общий для uart2.c и stm32h7xx_hal_msp.c. */
 #define U2_RX_DMA				1
+
 /* Приём неисправен дольше этого времени - принудительный перезапуск.
    После ошибки линии сторож не ждёт этот таймаут: см. uart2_error_cb(). */
 #define U2_RX_WD_MS				100U
 
 typedef enum {
-	UART2_MUX_EXT1 = 0,
-	UART2_MUX_EXT2,
-	UART2_MUX_EXT3,
-	UART2_MUX_EXT4
+	UART2_MUX_EXT1 = 0, // МКИ
+	UART2_MUX_EXT2,     // МК1 
+	UART2_MUX_EXT3,     // МКК2
+	UART2_MUX_EXT4      // МУП
 } uart2_mux_t;
 
 #define UART2_MUX_MKI		UART2_MUX_EXT1

@@ -12,7 +12,6 @@
 #include "mki.h"
 #include "math_util.h"
 #include "stm_util.h"
-#include "dynbuf_util.h"
 #include "str_util.h"
 #include "console.h"
 #include "common.h"
@@ -27,7 +26,26 @@
 //#define DEBUG_UART2	1
 //#define DEBUG_UART2_CMD_ONLY		  MKI_CMD_SMALL_LEDS
 
-static dynamic_buf_t uart2_dyn_buf = DYNAMIC_BUF_STATIC_INIT(20 * 1024) ;
+/* Очередь принятых кадров: статическое кольцо слотов.
+   В прерывании нет ни malloc, ни обхода списка - только копирование в слот.
+   Голову пишет только прерывание, хвост - только главный цикл.
+
+   Глубина выбрана по худшему наблюдённому всплеску: во время инициализации
+   (главный цикл ещё не разбирает очередь) приходит ~20 кадров подряд, а на
+   нажатиях клавиш - до 13 за один проход. 8 слотов переполнялись, терялись
+   ответы с версиями МКК/МКИ. */
+#define U2_Q_SLOTS		32
+
+typedef struct {
+	uint16_t mux;
+	uint16_t len;
+	uint16_t data[MAX_UART2_PACKET_SIZE];
+} u2_qslot_t;
+
+static u2_qslot_t u2_q[U2_Q_SLOTS];
+static volatile uint8_t  u2_q_head = 0;
+static volatile uint8_t  u2_q_tail = 0;
+static volatile uint32_t u2_q_drop = 0;			// кадров не влезло в очередь
 
 static uint16_t uart2_rx_buf[MAX_UART2_PACKET_SIZE];
 static uint16_t uart2_tx_buf[MAX_UART2_PACKET_SIZE];
@@ -41,7 +59,6 @@ static uint32_t uart2_send_tick = 0;
 static volatile uint32_t u2_rx_evt_cnt = 0;		// вызовов HAL_UART2_RxEventCallback
 static volatile uint32_t u2_rcv_cnt = 0;		// кадров дошло до uart2_rcv
 static volatile uint32_t u2_err_cnt = 0;		// ошибок линии (ErrorCallback)
-static volatile uint32_t u2_push_fail_cnt = 0;	// dynamic_buf_push не принял кадр
 static volatile uint32_t u2_start_ok = 0;		// успешных взводов приёма
 static volatile uint32_t u2_start_busy = 0;		// взвод вернул HAL_BUSY
 static volatile uint32_t u2_start_err = 0;		// взвод вернул HAL_ERROR
@@ -186,6 +203,8 @@ uart2_mux_t uart2_get_mux(void)
 
 void HAL_UART2_RxEventCallback(uint16_t Size)
 {
+	uint8_t next;
+
 	u2_rx_evt_cnt++;
 
 	if (Size == 0) {
@@ -195,11 +214,17 @@ void HAL_UART2_RxEventCallback(uint16_t Size)
 
 	if (Size >= MAX_UART2_PACKET_SIZE) Size = MAX_UART2_PACKET_SIZE - 1;
 
-	uart2_rx_buf[Size] = (uint16_t)uart2_get_mux();
+	next = (uint8_t)((u2_q_head + 1U) % U2_Q_SLOTS);
 
-	uart2_dyn_buf.busy = TRUE;
-	if (!dynamic_buf_push(&uart2_dyn_buf, uart2_rx_buf, Size * 2 + 2)) u2_push_fail_cnt++;
-	uart2_dyn_buf.busy = FALSE;
+	if (next != u2_q_tail) {
+		u2_q[u2_q_head].mux = (uint16_t)uart2_get_mux();
+		u2_q[u2_q_head].len = Size;
+		memcpy(u2_q[u2_q_head].data, uart2_rx_buf, Size * 2);
+		u2_q_head = next;
+	}
+	else {
+		u2_q_drop++;		/* очередь полна - кадр отброшен */
+	}
 
 	uart2_rx_start();	// перевзвод приёма на следующий кадр
 }
@@ -405,20 +430,15 @@ void uart2_rcv(uint16_t mux, uint16_t * packet, uint16_t packet_len)
 
 void uart2_task_data(void)
 {
-	uint16_t buf[MAX_UART2_PACKET_SIZE];
-	size_t byte_len, len;
-
-	if (dynamic_buf_pop(&uart2_dyn_buf, buf, sizeof(buf), &byte_len)) {
-		len  = byte_len / 2;
-		uart2_rcv(buf[len - 1], buf, len - 1);
+	while (u2_q_tail != u2_q_head) {
+		uart2_rcv(u2_q[u2_q_tail].mux, u2_q[u2_q_tail].data, u2_q[u2_q_tail].len);
+		u2_q_tail = (uint8_t)((u2_q_tail + 1U) % U2_Q_SLOTS);
 	}
 }
 
 
 void uart2_task_rx(void)
 {
-	if (DYNAMIC_BUF_IS_EMPTY(uart2_dyn_buf)) return;
-	if (DYNAMIC_BUF_GET_BUSY(uart2_dyn_buf)) return;
 	uart2_task_data();
 }
 
@@ -491,7 +511,7 @@ static void u2_print_stat(void)
 
 	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu"CRLF,
 			(unsigned long)u2_rx_evt_cnt, (unsigned long)u2_rcv_cnt,
-			(unsigned long)u2_err_cnt, (unsigned long)u2_push_fail_cnt,
+			(unsigned long)u2_err_cnt, (unsigned long)u2_q_drop,
 			(unsigned long)u2_start_ok, (unsigned long)u2_start_busy,
 			(unsigned long)u2_start_err, (unsigned long)u2_stuck_cnt,
 			(unsigned long)u2_last_st, (unsigned long)u2_wd_cnt);
