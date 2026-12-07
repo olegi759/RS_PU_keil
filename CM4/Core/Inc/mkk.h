@@ -33,7 +33,7 @@ void mkk_send_relay_mux(uart2_mux_t mux, uint8_t relay_number, BOOL on);
 BOOL mkk_get_relay_mux(uart2_mux_t mux, uint8_t relay_number);
 
 
-void mkk_rcv(uart2_mux_t mux, uint16_t * data, uint16_t data_len);
+BOOL mkk_rcv(uart2_mux_t mux, uint16_t * data, uint16_t data_len);
 
 void mkk_send_insig_on_from_setting(uart2_mux_t mux);
 void mkk_send_lin_on_from_setting(uart2_mux_t mux);

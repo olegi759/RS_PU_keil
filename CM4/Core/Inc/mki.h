@@ -35,7 +35,10 @@ void mki_send_reboot(void);
 void mki_send_display_hd44780(const char * hd44780_str);
 
 
-void mki_rcv(uint16_t * data, uint16_t data_len);
+BOOL mki_rcv(uint16_t * data, uint16_t data_len);
+
+/* TRUE - служебный (отладочный) кадр МКИ: команда 0x32, к обмену не относится */
+BOOL mki_is_service(const uint16_t * data, uint16_t data_len);
 void mki_init(void);
 
 uint8_t hd44780_from_utf(char *dest, uint8_t dest_size, const char *utf8_str);

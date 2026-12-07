@@ -13,7 +13,7 @@
 
 
 void mup_send_query(void);
-void mup_rcv(uint16_t * data, uint16_t data_len);
+BOOL mup_rcv(uint16_t * data, uint16_t data_len);
 
 
 extern const uint16_t mup_query[12];

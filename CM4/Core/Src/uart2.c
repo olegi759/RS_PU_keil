@@ -63,6 +63,7 @@ static u2_rxq_t u2_rxq;
 
 typedef struct {
 	uint8_t  mux;
+	uint8_t  retries;	/* сколько раз повторить при отсутствии ответа */
 	uint16_t len;
 	uint16_t timeout_ms;
 	uint16_t data[MAX_UART2_PACKET_SIZE];
@@ -88,10 +89,11 @@ typedef enum {
 typedef struct {
 	u2_tr_state_t     state;
 	volatile BOOL     tx_done;		// выставляет прерывание по завершении передачи
+	volatile BOOL     answered;		// модуль признал пакет ответом на заявку
 	uint32_t          tx_tick;		// начало передачи (для аварийного сброса)
 	uint32_t          tick;			// начало окна ожидания ответа
-	uint32_t          rcv;			// метка u2_stat.rcv на момент открытия окна
-	volatile uint32_t to_cnt;		// таймаутов окна
+	volatile uint32_t to_cnt;		// таймаутов окна (ответа так и не было)
+	volatile uint32_t retry;		// повторных отправок
 	volatile uint32_t tx_err;		// передача не запустилась или не завершилась
 } u2_win_t;
 
@@ -108,6 +110,7 @@ typedef struct {
 	volatile uint32_t rx_evt;		// вызовов HAL_UART2_RxEventCallback
 	volatile uint32_t rcv;			// кадров дошло до uart2_rcv
 	volatile uint32_t err;			// ошибок линии (ErrorCallback)
+	volatile uint32_t flt;			// отброшено служебных кадров (отладка МКИ)
 	volatile uint32_t start_ok;		// успешных взводов приёма
 	volatile uint32_t start_busy;	// взвод вернул HAL_BUSY
 	volatile uint32_t start_err;	// взвод вернул HAL_ERROR
@@ -412,6 +415,7 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 	}
 
 	u2_txq.req[u2_txq.head].mux = (uint8_t)mux;
+	u2_txq.req[u2_txq.head].retries = 1;		/* один повтор, если ответа нет */
 	u2_txq.req[u2_txq.head].len = packet_len;
 	u2_txq.req[u2_txq.head].timeout_ms =
 			(packet[0] == (uint16_t)(0x100U | MKK_CMD_LIN_MET)) ? U2_WIN_MS_MET : U2_WIN_MS;
@@ -469,10 +473,10 @@ void uart2_tx_poll(void)
 		r = &u2_txq.req[u2_txq.tail];
 
 		/* Новый канал: всё, что успело прийти до сих пор, к нему не относится.
-		   Метку приёма берём здесь же: любой кадр, разобранный после открытия
-		   окна, считается ответом на эту заявку. */
+		   Признак ответа сбрасываем здесь же - его выставит модуль, когда
+		   разберет настоящий ответ на эту заявку. */
 		u2_rxq.tail = u2_rxq.head;
-		u2_win.rcv = u2_stat.rcv;
+		u2_win.answered = FALSE;
 
 		uart2_set_mux((uart2_mux_t)r->mux);
 
@@ -509,12 +513,23 @@ void uart2_tx_poll(void)
 		break;
 
 	case U2_TR_WAIT:
-		if (u2_stat.rcv != u2_win.rcv) {
-			u2_tx_close();			/* ответ получен и разобран */
+		if (u2_win.answered) {
+			u2_tx_close();			/* модуль признал пакет ответом */
 		}
 		else if (HAL_DiffTick(u2_win.tick) >= u2_txq.req[u2_txq.tail].timeout_ms) {
-			u2_win.to_cnt++;
-			u2_tx_close();
+			if (u2_txq.req[u2_txq.tail].retries > 0) {
+				/* ответа нет - повторяем ту же заявку еще раз */
+				u2_txq.req[u2_txq.tail].retries--;
+				u2_win.retry++;
+				u2_win.state = U2_TR_IDLE;
+			}
+			else {
+				u2_win.to_cnt++;
+				ulog_fmt(CONM"U2 to mux=%u cmd=%02X"CRLF,
+						(unsigned int)u2_txq.req[u2_txq.tail].mux,
+						(unsigned int)(u2_txq.req[u2_txq.tail].data[0] & 0xFF));
+				u2_tx_close();
+			}
 		}
 		break;
 
@@ -529,6 +544,15 @@ void uart2_tx_poll(void)
 
 void uart2_rcv(uint16_t mux, uint16_t * packet, uint16_t packet_len)
 {
+	BOOL done = FALSE;
+
+	/* Служебные (отладочные) кадры МКИ в протокол не пускаем: они не ответ
+	   на команду, но занимают место в логе и в разборе. */
+	if ((mux == UART2_MUX_MKI) && mki_is_service(packet, packet_len)) {
+		u2_stat.flt++;
+		return;
+	}
+
 	u2_stat.rcv++;
 
 #if U2_TRACE
@@ -551,21 +575,25 @@ void uart2_rcv(uint16_t mux, uint16_t * packet, uint16_t packet_len)
 
 #endif
 
+	/* Модуль сам решает, является ли пакет полноценным ответом на нашу
+	   команду: транспорт протоколов не знает. */
 	switch (mux) {
 		case UART2_MUX_MKI:
-			mki_rcv(packet, packet_len);
+			done = mki_rcv(packet, packet_len);
 		break;
 		case UART2_MUX_MKKL_1:
-			mkk_rcv(UART2_MUX_MKKL_1, packet, packet_len);
+			done = mkk_rcv(UART2_MUX_MKKL_1, packet, packet_len);
 		break;
 		case UART2_MUX_MKKL_2:
-			mkk_rcv(UART2_MUX_MKKL_2, packet, packet_len);
+			done = mkk_rcv(UART2_MUX_MKKL_2, packet, packet_len);
 		break;
 		case UART2_MUX_MUP:
-			 mup_rcv(packet, packet_len);
+			done = mup_rcv(packet, packet_len);
 		break;
 		default: break;
 	}
+
+	if (done) u2_win.answered = TRUE;
 }
 
 void uart2_task_data(void)
@@ -649,14 +677,15 @@ static void u2_print_stat(void)
 			(unsigned long)dma_en, (unsigned int)ndtr,
 			(unsigned long)dma_lisr, (unsigned long)huart2.ErrorCode);
 
-	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu tdrop=%lu to=%lu txerr=%lu"CRLF,
+	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu tdrop=%lu to=%lu txerr=%lu flt=%lu rtry=%lu"CRLF,
 			(unsigned long)u2_stat.rx_evt, (unsigned long)u2_stat.rcv,
 			(unsigned long)u2_stat.err, (unsigned long)u2_rxq.drop,
 			(unsigned long)u2_stat.start_ok, (unsigned long)u2_stat.start_busy,
 			(unsigned long)u2_stat.start_err, (unsigned long)u2_stat.stuck,
 			(unsigned long)u2_stat.last_st, (unsigned long)u2_stat.wd,
 			(unsigned long)u2_txq.drop, (unsigned long)u2_win.to_cnt,
-			(unsigned long)u2_win.tx_err);
+			(unsigned long)u2_win.tx_err, (unsigned long)u2_stat.flt,
+			(unsigned long)u2_win.retry);
 }
 
 void uart2_error_cb(void)

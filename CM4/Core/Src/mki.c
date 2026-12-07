@@ -181,11 +181,21 @@ void mki_unpress(uint8_t key)
 
 
 //РћР±СЂР°Р±РѕС‚С‡РёРє РЅР° РїСЂРёС…РѕРґ РґР°РЅРЅС‹С… РѕС‚ РњРљР
-void mki_rcv(uint16_t * packet, uint16_t packet_len)
+BOOL mki_is_service(const uint16_t * packet, uint16_t packet_len)
+{
+	if (packet_len < 3) return FALSE;
+
+	return ((packet[0] & 0xFF) == 0x32);		/* отладочный текст МКИ */
+}
+
+
+BOOL mki_rcv(uint16_t * packet, uint16_t packet_len)
 {
 	uint16_t rcrc, scrc, i;
 
-	if (!(packet[0] & 0x0100)) return;
+	if (packet_len < 3) return FALSE;		/* команда + два байта суммы */
+
+	if (!(packet[0] & 0x0100)) return FALSE;
 	packet[0] = packet[0] & 0xFF;
 
 
@@ -196,7 +206,7 @@ void mki_rcv(uint16_t * packet, uint16_t packet_len)
 	}
 
 	if (rcrc != scrc) {
-		return;
+		return FALSE;
 	}
 
 
@@ -242,7 +252,21 @@ void mki_rcv(uint16_t * packet, uint16_t packet_len)
 			//ulog(CRLF);
 
 		break;
+
+		case MKI_CMD_DISPLAY:
+		case MKI_CMD_LED_CLEAR:
+		case MKI_CMD_REBOOT:
+		case MKI_CMD_SMALL_LEDS:
+		case MKI_CMD_TEST:
+			/* ACK на наши команды - тело не разбираем */
+		break;
+
+		default:
+			/* в том числе отладочный текст МКИ (команда 0x32) - это не ответ */
+			return FALSE;
 	}
+
+	return TRUE;
 }
 
 void mki_int_change(void)

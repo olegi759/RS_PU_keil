@@ -368,7 +368,7 @@ void mkk_change(void)
 
 
 
-void mkk_rcv(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
+BOOL mkk_rcv(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 {
 	uint16_t rcrc, scrc, i;
 	uint8_t val;
@@ -377,10 +377,12 @@ void mkk_rcv(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 
 	//ulog_fmt("mkk: rcv %d  %d"CRLF, mux, data_len);
 
-	if (!(packet[0] & 0x0100)) return;
+	if (packet_len < 4) return FALSE;		/* минимум: cmd + count + 2 байта суммы */
+
+	if (!(packet[0] & 0x0100)) return FALSE;
 	packet[0] = packet[0] & 0xFF;
 
-	 if (2 + packet[1] + 2 != packet_len) return;
+	 if (2 + packet[1] + 2 != packet_len) return FALSE;
 
 	rcrc = (packet[packet_len - 2] << 8) | packet[packet_len - 1];
 	scrc = 0;
@@ -389,14 +391,14 @@ void mkk_rcv(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 	}
 
 	if (rcrc != scrc) {
-		return;
+		return FALSE;
 	}
 
 
 	switch (packet[0]) {
 		case MKK_CMD_INSIG_LIN:
 
-			if (packet[1] != 25) return;
+			if (packet[1] != 25) return FALSE;
 
 
 			change = FALSE;
@@ -487,9 +489,19 @@ void mkk_rcv(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 				ulog_fmt(CONM"MKK2 Version: %s"CRLF, mkk2_version);
 			}
 		break;
+
+		case MKK_CMD_REBOOT:
+		case MKK_CMD_INSIG_ON:
+		case MKK_CMD_LIN_ON:
+		case MKK_CMD_LIN:
+		case MKK_CMD_LIN_MET:
+		case MKK_CMD_RELAY:
+			/* ACK на наши команды - тело не разбираем */
+		break;
+
+		default:
+			return FALSE;
 	}
 
-
-
-
+	return TRUE;
 }

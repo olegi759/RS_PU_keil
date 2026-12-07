@@ -86,7 +86,12 @@ void mup_change_relays(uint8_t new_relays)
 }
 
 //Прием данных от МУП
-void mup_rcv(uint16_t * packet, uint16_t packet_len)
+//МУП отвечает на запрос двумя посылками: ACK (0x55, 9-й бит выставлен) и кадр
+//данных (0xAA 0xEE ...). На линии они идут слитно и обычно приходят одним
+//пакетом 13 слов, но раздельный прием тоже допускаем.
+//Возвращает TRUE только для кадра данных - по этому признаку транспорт
+//закрывает окно транзакции.
+BOOL mup_rcv(uint16_t * packet, uint16_t packet_len)
 {
 	uint16_t * ptr, crc_sum, crc_rcv;
 	uint16_t i;
@@ -95,13 +100,21 @@ void mup_rcv(uint16_t * packet, uint16_t packet_len)
 	//ulog_fmt("MUP  rcv:%d"CRLF, data_len);
 
 
-	if (packet_len < 12) return;
+	if (packet_len < 12) return FALSE;
 
 
-	ptr = &packet[packet_len - 12];
+	if ((packet_len == 12) && (packet[0] == 0x01AA)) {
+		ptr = packet;						// только кадр данных
+	}
+	else if ((packet_len == 13) && (packet[0] == 0x0155) && (packet[1] == 0x01AA)) {
+		ptr = &packet[1];					// ACK + кадр данных
+	}
+	else {
+		return FALSE;						// ACK без данных или мусор
+	}
 
-	if (ptr[0] != 0x01AA) return;
-	if (ptr[1] != 0x00EE) return;
+	if (ptr[0] != 0x01AA) return FALSE;
+	if (ptr[1] != 0x00EE) return FALSE;
 
 	crc_sum = 0;
 	for (i = 0; i < 10; i++) {
@@ -112,7 +125,7 @@ void mup_rcv(uint16_t * packet, uint16_t packet_len)
 
 	//ulog_fmt("MUP  crc_sum:%d crc_rcv:%d"CRLF, crc_sum, crc_rcv);
 
-	if (crc_sum != crc_rcv) return;
+	if (crc_sum != crc_rcv) return FALSE;
 
 	//ulog_fmt("mup: rcv errors %d(%s)"CRLF, ptr[4], uch2bitstr(ptr[4]));
 
@@ -127,4 +140,5 @@ void mup_rcv(uint16_t * packet, uint16_t packet_len)
 		mup_relays = ptr[5]; //выходы реле
 	}
 
+	return TRUE;
 }
