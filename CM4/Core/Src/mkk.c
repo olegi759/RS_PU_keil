@@ -184,8 +184,6 @@ void mkk_enable_sound_lines(uint32_t lines)
 
 	if (setting.lines_count > 12) {
 
-		HAL_Delay(50);
-
 		//МКК2
 		ls = (lines >> 12) & 0xFFF;
 		val1 = ls & (setting.mkk_um1 >> 12);

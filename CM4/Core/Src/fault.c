@@ -56,10 +56,10 @@ void fault_set(uint8_t num)
 	//mki_set_small_led(MKI_LED_MUTE, LED_COLOR_BLACK); //выключить MUTE для звука
 	mki_send_small_leds();
 
-	HAL_Delay(50);
+	/* Задержки не нужны: uart2_transmit только ставит заявку, а порядок и
+	   паузы между командами обеспечивает окно транзакции в uart2.c */
 	mkk_send_relay_mux(UART2_MUX_MKKL_1, MKK_RELAY_1, TRUE);
     if (setting.lines_count > 12) {
-    	HAL_Delay(50);
 	    mkk_send_relay_mux(UART2_MUX_MKKL_2, MKK_RELAY_1, TRUE);
     }
 
@@ -79,10 +79,8 @@ void fault_unset(uint8_t num)
 
 	if (fault_count() == 0) {
 		mki_send_one_small_led(MKI_LED_FAULT, LED_COLOR_BLACK); //если нет ошибок погасить светодиод
-		HAL_Delay(50);
 	    mkk_send_relay_mux(UART2_MUX_MKKL_1, MKK_RELAY_1, FALSE);
 	    if (setting.lines_count > 12) {
-	    	HAL_Delay(50);
 		    mkk_send_relay_mux(UART2_MUX_MKKL_2, MKK_RELAY_1, FALSE);
 	    }
 	}

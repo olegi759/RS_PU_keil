@@ -78,10 +78,10 @@ void cm4core_enable_lines(uint32_t lines)
 		}
 	}
 
+	/* Задержки не нужны: uart2_transmit только ставит заявку, порядок и паузы
+	   обеспечивает окно транзакции в uart2.c */
 	mkk_send_lin(UART2_MUX_MKKL_1, um1 & 0xFFF, um2 & 0xFFF);
-	HAL_Delay(50);
 	mkk_send_lin(UART2_MUX_MKKL_2, (um1 >> 12) & 0xFFF, (um2 >> 12) & 0xFFF);
-	HAL_Delay(50);
 	um_snd_modes_all(um1 ? CH_MODE_TRANSLATION : CH_MODE_STANDBY, um2 ? CH_MODE_TRANSLATION :CH_MODE_STANDBY);
 
 	res = um1 | um2;
@@ -266,13 +266,11 @@ void cm4core_rcv_from_CM7(uint8_t * packet, uint16_t packet_len)
 
 			if (pu_mode == PU_MODE_VESHANIE_POJAR) {
 				mkk_send_relay_mux(UART2_MUX_MKKL_1, 2, TRUE);
-				HAL_Delay(50);
 				mkk_send_relay_mux(UART2_MUX_MKKL_2, 2, TRUE);
 			} else {
 
 				if (mkk_get_relay_mux(UART2_MUX_MKKL_1, 2)) {
 					mkk_send_relay_mux(UART2_MUX_MKKL_1, 2, FALSE);
-					HAL_Delay(50);
 				}
 
 				if (mkk_get_relay_mux(UART2_MUX_MKKL_2, 2)) {

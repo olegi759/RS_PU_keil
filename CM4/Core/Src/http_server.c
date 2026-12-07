@@ -320,7 +320,6 @@ int httpserver_read_cgi(const char * file_name, const char * file_params, uint8_
 				change_csl = FALSE;
 				mkk_send_lin_on_from_setting(UART2_MUX_MKKL_1);
 				if (setting.lines_count > 12) {
-					HAL_Delay(50);
 					mkk_send_lin_on_from_setting(UART2_MUX_MKKL_2);
 				}
 			    mkk_change();
@@ -331,7 +330,6 @@ int httpserver_read_cgi(const char * file_name, const char * file_params, uint8_
 
 				mkk_send_insig_on_from_setting(UART2_MUX_MKKL_1);
 				if (setting.lines_count > 12) {
-					HAL_Delay(50);
 					mkk_send_insig_on_from_setting(UART2_MUX_MKKL_2);
 				}
 			    mkk_change();
@@ -341,7 +339,6 @@ int httpserver_read_cgi(const char * file_name, const char * file_params, uint8_
 				change_um = FALSE;
 				mkk_send_lin_from_setting(UART2_MUX_MKKL_1);
 				if (setting.lines_count > 12) {
-					HAL_Delay(50);
 					mkk_send_lin_from_setting(UART2_MUX_MKKL_2);
 				}
 			}

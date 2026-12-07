@@ -26,9 +26,10 @@
 //#define DEBUG_UART2	1
 //#define DEBUG_UART2_CMD_ONLY		  MKI_CMD_SMALL_LEDS
 
-/* Очередь принятых кадров: статическое кольцо слотов.
-   В прерывании нет ни malloc, ни обхода списка - только копирование в слот.
-   Голову пишет только прерывание, хвост - только главный цикл.
+/* ---- приём: очередь принятых кадров -------------------------------------
+   Статическое кольцо слотов. В прерывании нет ни malloc, ни обхода списка -
+   только копирование в слот. Голову пишет только прерывание, хвост - только
+   главный цикл.
 
    Глубина выбрана по худшему наблюдённому всплеску: во время инициализации
    (главный цикл ещё не разбирает очередь) приходит ~20 кадров подряд, а на
@@ -42,10 +43,58 @@ typedef struct {
 	uint16_t data[MAX_UART2_PACKET_SIZE];
 } u2_qslot_t;
 
-static u2_qslot_t u2_q[U2_Q_SLOTS];
-static volatile uint8_t  u2_q_head = 0;
-static volatile uint8_t  u2_q_tail = 0;
-static volatile uint32_t u2_q_drop = 0;			// кадров не влезло в очередь
+typedef struct {
+	u2_qslot_t        slot[U2_Q_SLOTS];
+	volatile uint8_t  head;			// пишет только прерывание
+	volatile uint8_t  tail;			// пишет только главный цикл
+	volatile uint32_t drop;			// кадров не влезло в очередь
+} u2_rxq_t;
+
+static u2_rxq_t u2_rxq;
+
+/* ---- передача: очередь заявок ------------------------------------------
+   Вызывающие только кладут заявку, передаёт её главный цикл (uart2_tx_poll).
+   Глубина с запасом: во время инициализации до главного цикла набирается
+   ~18 команд подряд (перезагрузки, версии, конфигурация МКК двух плат). */
+#define U2_TXQ_SLOTS	24
+#define U2_WIN_MS		100U	/* окно ожидания ответа */
+#define U2_WIN_MS_MET	250U	/* MKK_CMD_LIN_MET: ответ через 100 мс + запись */
+#define U2_TX_TIMEOUT	20U		/* передача не завершилась - аварийный сброс */
+
+typedef struct {
+	uint8_t  mux;
+	uint16_t len;
+	uint16_t timeout_ms;
+	uint16_t data[MAX_UART2_PACKET_SIZE];
+} u2_txreq_t;
+
+typedef struct {
+	u2_txreq_t        req[U2_TXQ_SLOTS];
+	uint8_t           head;
+	uint8_t           tail;
+	volatile uint32_t drop;
+} u2_txq_t;
+
+static u2_txq_t u2_txq;
+
+/* ---- окно транзакции ----------------------------------------------------
+   Одна транзакция в единицу времени: set_mux -> TX -> ждём ответ или таймаут. */
+typedef enum {
+	U2_TR_IDLE = 0,
+	U2_TR_TX,
+	U2_TR_WAIT
+} u2_tr_state_t;
+
+typedef struct {
+	u2_tr_state_t     state;
+	volatile BOOL     tx_done;		// выставляет прерывание по завершении передачи
+	uint32_t          tx_tick;		// начало передачи (для аварийного сброса)
+	uint32_t          tick;			// начало окна ожидания ответа
+	uint32_t          rcv;			// метка u2_stat.rcv на момент открытия окна
+	volatile uint32_t to_cnt;		// таймаутов окна
+} u2_win_t;
+
+static u2_win_t u2_win;
 
 static uint16_t uart2_rx_buf[MAX_UART2_PACKET_SIZE];
 static uint16_t uart2_tx_buf[MAX_UART2_PACKET_SIZE];
@@ -53,20 +102,23 @@ static uint16_t uart2_tx_buf[MAX_UART2_PACKET_SIZE];
 
 static uint32_t uart2_tick = 10;
 
-static uint32_t uart2_send_tick = 0;
+/* ---- диагностика (печатается раз в 10 с) --------------------------------- */
+typedef struct {
+	volatile uint32_t rx_evt;		// вызовов HAL_UART2_RxEventCallback
+	volatile uint32_t rcv;			// кадров дошло до uart2_rcv
+	volatile uint32_t err;			// ошибок линии (ErrorCallback)
+	volatile uint32_t start_ok;		// успешных взводов приёма
+	volatile uint32_t start_busy;	// взвод вернул HAL_BUSY
+	volatile uint32_t start_err;	// взвод вернул HAL_ERROR
+	volatile uint32_t stuck;		// взвод не удался, а RxState не READY
+	volatile uint32_t last_st;		// последний статус взвода
+	volatile uint32_t wd;			// срабатываний сторожевого таймера
+} u2_stat_t;
 
-/* --- счётчики приёма (диагностика, печатаются раз в 10 с) ----------------- */
-static volatile uint32_t u2_rx_evt_cnt = 0;		// вызовов HAL_UART2_RxEventCallback
-static volatile uint32_t u2_rcv_cnt = 0;		// кадров дошло до uart2_rcv
-static volatile uint32_t u2_err_cnt = 0;		// ошибок линии (ErrorCallback)
-static volatile uint32_t u2_start_ok = 0;		// успешных взводов приёма
-static volatile uint32_t u2_start_busy = 0;		// взвод вернул HAL_BUSY
-static volatile uint32_t u2_start_err = 0;		// взвод вернул HAL_ERROR
-static volatile uint32_t u2_stuck_cnt = 0;		// взвод не удался, а RxState не READY
-static volatile uint32_t u2_last_st = 0;		// последний статус взвода
+static u2_stat_t u2_stat;
+
 static BOOL u2_start_failed = FALSE;			// последний взвод не удался
 static uint32_t u2_start_fail_tick = 0;			// когда был последний неудачный взвод
-static volatile uint32_t u2_wd_cnt = 0;			// срабатываний сторожевого таймера приёма
 static volatile uint32_t u2_rx_healthy_tick = 0;	// когда приём последний раз был исправен
 
 #if U2_RX_DMA
@@ -89,14 +141,21 @@ static void u2_print_stat(void);
    mux: 0 = МКИ, 1 = МКК1, 2 = МКК2, 3 = МУП
    crc16 - CRC-16/CCITT по младшим 8 битам слов кадра (для отпечатка).
 
-   U2_TRACE_FULL = 1 добавляет hex-дамп всех 9-битных слов кадра.
+   U2_TRACE_FULL = 1 добавляет hex-дамп 9-битных слов кадра. Дамп печатается
+   только для необычных кадров (не 3/4/5/29/31 слов) и не больше
+   U2_TRACE_FULL_MAX раз - иначе консоль на 9600 не успевает и теряет строки.
    --------------------------------------------------------------------------- */
 #define U2_TRACE			1
 #define U2_TRACE_TX			0
-#define U2_TRACE_FULL		0
+#define U2_TRACE_FULL		1
+#define U2_TRACE_FULL_MAX	30
 
 #if U2_TRACE
 static uint16_t u2_trace_seq = 0;
+
+#if U2_TRACE_FULL
+static uint16_t u2_trace_full_cnt = 0;
+#endif
 
 static uint16_t u2_trace_crc(const uint16_t * pkt, uint16_t len)
 {
@@ -141,20 +200,25 @@ static void u2_trace(char dir, uint8_t mux, const uint16_t * pkt, uint16_t len)
 	if (u2_trace_seq == 0) u2_trace_seq = 1;
 
 #if U2_TRACE_FULL
-	{
+	/* Полный дамп только для необычных кадров и не больше U2_TRACE_FULL_MAX:
+	   иначе консоль на 9600 не успевает и часть строк теряется. */
+	if ((len != 3U) && (len != 4U) && (len != 5U) && (len != 29U) && (len != 31U) &&
+			(u2_trace_full_cnt < U2_TRACE_FULL_MAX)) {
 		static char hex[MAX_UART2_PACKET_SIZE * 4 + 1];
 
+		u2_trace_full_cnt++;
 		u2_trace_hex(hex, pkt, len);
 
 		ulog_fmt("%c2 %u %u %u %04X %s" CRLF, dir,
 				(unsigned int)u2_trace_seq, (unsigned int)mux,
 				(unsigned int)len, (unsigned int)crc, hex);
+		return;
 	}
-#else
+#endif
+
 	ulog_fmt("%c2 %u %u %u %04X" CRLF, dir,
 			(unsigned int)u2_trace_seq, (unsigned int)mux,
 			(unsigned int)len, (unsigned int)crc);
-#endif
 }
 #endif /* U2_TRACE */
 
@@ -205,7 +269,7 @@ void HAL_UART2_RxEventCallback(uint16_t Size)
 {
 	uint8_t next;
 
-	u2_rx_evt_cnt++;
+	u2_stat.rx_evt++;
 
 	if (Size == 0) {
 		uart2_rx_start();
@@ -214,16 +278,16 @@ void HAL_UART2_RxEventCallback(uint16_t Size)
 
 	if (Size >= MAX_UART2_PACKET_SIZE) Size = MAX_UART2_PACKET_SIZE - 1;
 
-	next = (uint8_t)((u2_q_head + 1U) % U2_Q_SLOTS);
+	next = (uint8_t)((u2_rxq.head + 1U) % U2_Q_SLOTS);
 
-	if (next != u2_q_tail) {
-		u2_q[u2_q_head].mux = (uint16_t)uart2_get_mux();
-		u2_q[u2_q_head].len = Size;
-		memcpy(u2_q[u2_q_head].data, uart2_rx_buf, Size * 2);
-		u2_q_head = next;
+	if (next != u2_rxq.tail) {
+		u2_rxq.slot[u2_rxq.head].mux = (uint16_t)uart2_get_mux();
+		u2_rxq.slot[u2_rxq.head].len = Size;
+		memcpy(u2_rxq.slot[u2_rxq.head].data, uart2_rx_buf, Size * 2);
+		u2_rxq.head = next;
 	}
 	else {
-		u2_q_drop++;		/* очередь полна - кадр отброшен */
+		u2_rxq.drop++;		/* очередь полна - кадр отброшен */
 	}
 
 	uart2_rx_start();	// перевзвод приёма на следующий кадр
@@ -255,21 +319,21 @@ void uart2_rx_start(void)
 	st = HAL_UARTEx_ReceiveToIdle_IT(&huart2, (uint8_t *)uart2_rx_buf, MAX_UART2_PACKET_SIZE - 1);
 #endif
 
-	u2_last_st = (uint32_t)st;
+	u2_stat.last_st = (uint32_t)st;
 
 	if (st == HAL_OK) {
-		u2_start_ok++;
+		u2_stat.start_ok++;
 		u2_start_failed = FALSE;
 	}
 	else {
-		if (st == HAL_BUSY) u2_start_busy++;
-		else u2_start_err++;
+		if (st == HAL_BUSY) u2_stat.start_busy++;
+		else u2_stat.start_err++;
 
 		u2_start_failed = TRUE;
 		u2_start_fail_tick = HAL_GetTick();
 	}
 
-	if ((st != HAL_OK) && (huart2.RxState != HAL_UART_STATE_READY)) u2_stuck_cnt++;
+	if ((st != HAL_OK) && (huart2.RxState != HAL_UART_STATE_READY)) u2_stat.stuck++;
 }
 
 
@@ -304,7 +368,7 @@ void uart2_rx_watchdog(void)
 
 	if (HAL_DiffTick(u2_rx_healthy_tick) < U2_RX_WD_MS) return;
 
-	u2_wd_cnt++;
+	u2_stat.wd++;
 
 	(void)HAL_UART_AbortReceive(&huart2);
 #if U2_RX_DMA
@@ -329,7 +393,7 @@ void uart2_rx_watchdog(void)
 
 void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 {
-	uint32_t diff;
+	uint8_t next;
 
 
 	if (!packet || !packet_len) return;
@@ -338,33 +402,22 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 	u2_trace('T', (uint8_t)mux, packet, packet_len);
 #endif
 
-	diff = HAL_DiffTick(uart2_send_tick);
-	if (diff < 50) {
-		HAL_Delay(50 - diff);
+	if (packet_len > MAX_UART2_PACKET_SIZE) packet_len = MAX_UART2_PACKET_SIZE;
+
+	next = (uint8_t)((u2_txq.head + 1U) % U2_TXQ_SLOTS);
+	if (next == u2_txq.tail) {			/* очередь заявок полна */
+		u2_txq.drop++;
+		return;
 	}
-#if U2_RX_DMA
-	HAL_UART_AbortTransmit_IT(&huart2);
-#else
-	HAL_UART_AbortReceive_IT(&huart2);
-	HAL_UART_AbortTransmit_IT(&huart2);
-#endif
 
-	uart2_set_mux(mux);
+	u2_txq.req[u2_txq.head].mux = (uint8_t)mux;
+	u2_txq.req[u2_txq.head].len = packet_len;
+	u2_txq.req[u2_txq.head].timeout_ms =
+			(packet[0] == (uint16_t)(0x100U | MKK_CMD_LIN_MET)) ? U2_WIN_MS_MET : U2_WIN_MS;
 
+	memcpy(u2_txq.req[u2_txq.head].data, packet, packet_len * 2);
 
-	memcpy(uart2_tx_buf, packet, packet_len * 2);
-	//HAL_UART_Transmit(&huart2, (uint8_t *)uart2_tx_buf, packet_len, HAL_MAX_DELAY);
-	HAL_UART_Transmit_IT(&huart2, (uint8_t *)uart2_tx_buf, packet_len);
-
-	uart2_send_tick = HAL_GetTick();
-
-#if U2_RX_DMA
-	// Приём не перевзводится: он постоянно вооружён на DMA и перевзводится
-	// из HAL_UART2_RxEventCallback после каждого кадра.
-#else
-	uart2_rx_start();	// старый путь: приём перевзводится после отправки
-#endif
-
+	u2_txq.head = next;
 
 #ifdef DEBUG_UART2
 
@@ -385,11 +438,90 @@ void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len)
 }
 
 
+void uart2_tx_cplt(void)
+{
+	u2_win.tx_done = TRUE;
+}
+
+
+static void u2_tx_close(void)
+{
+	u2_txq.tail = (uint8_t)((u2_txq.tail + 1U) % U2_TXQ_SLOTS);
+	u2_win.state = U2_TR_IDLE;
+}
+
+
+/* Окно транзакции. Вызывается из главного цикла каждый проход.
+   IDLE -> (есть заявка) -> set_mux, выбросить принятое, TX
+   TX   -> ждём флаг завершения передачи
+   WAIT -> ждём ответ (кадр разобран) или таймаут, затем следующая заявка. */
+void uart2_tx_poll(void)
+{
+	u2_txreq_t * r;
+
+	switch (u2_win.state) {
+	case U2_TR_IDLE:
+		if (u2_txq.tail == u2_txq.head) return;
+		if (huart2.gState != HAL_UART_STATE_READY) return;
+
+		r = &u2_txq.req[u2_txq.tail];
+
+		/* Новый канал: всё, что успело прийти до сих пор, к нему не относится.
+		   Метку приёма берём здесь же: любой кадр, разобранный после открытия
+		   окна, считается ответом на эту заявку. */
+		u2_rxq.tail = u2_rxq.head;
+		u2_win.rcv = u2_stat.rcv;
+
+		uart2_set_mux((uart2_mux_t)r->mux);
+
+		memcpy(uart2_tx_buf, r->data, r->len * 2);
+		u2_win.tx_done = FALSE;
+
+		if (HAL_UART_Transmit_IT(&huart2, (uint8_t *)uart2_tx_buf, r->len) != HAL_OK) {
+			u2_txq.drop++;
+			u2_tx_close();
+			return;
+		}
+
+		u2_win.tx_tick = HAL_GetTick();
+		u2_win.state = U2_TR_TX;
+		break;
+
+	case U2_TR_TX:
+		if (u2_win.tx_done) {
+			u2_win.tx_done = FALSE;
+			u2_win.tick = HAL_GetTick();	/* таймаут считаем от конца передачи */
+			u2_win.state = U2_TR_WAIT;
+		}
+		else if (HAL_DiffTick(u2_win.tx_tick) >= U2_TX_TIMEOUT) {
+			(void)HAL_UART_AbortTransmit(&huart2);
+			u2_txq.drop++;
+			u2_tx_close();
+		}
+		break;
+
+	case U2_TR_WAIT:
+		if (u2_stat.rcv != u2_win.rcv) {
+			u2_tx_close();			/* ответ получен и разобран */
+		}
+		else if (HAL_DiffTick(u2_win.tick) >= u2_txq.req[u2_txq.tail].timeout_ms) {
+			u2_win.to_cnt++;
+			u2_tx_close();
+		}
+		break;
+
+	default:
+		u2_win.state = U2_TR_IDLE;
+		break;
+	}
+}
+
+
 
 
 void uart2_rcv(uint16_t mux, uint16_t * packet, uint16_t packet_len)
 {
-	u2_rcv_cnt++;
+	u2_stat.rcv++;
 
 #if U2_TRACE
 	u2_trace('R', (uint8_t)mux, packet, packet_len);
@@ -430,9 +562,9 @@ void uart2_rcv(uint16_t mux, uint16_t * packet, uint16_t packet_len)
 
 void uart2_task_data(void)
 {
-	while (u2_q_tail != u2_q_head) {
-		uart2_rcv(u2_q[u2_q_tail].mux, u2_q[u2_q_tail].data, u2_q[u2_q_tail].len);
-		u2_q_tail = (uint8_t)((u2_q_tail + 1U) % U2_Q_SLOTS);
+	while (u2_rxq.tail != u2_rxq.head) {
+		uart2_rcv(u2_rxq.slot[u2_rxq.tail].mux, u2_rxq.slot[u2_rxq.tail].data, u2_rxq.slot[u2_rxq.tail].len);
+		u2_rxq.tail = (uint8_t)((u2_rxq.tail + 1U) % U2_Q_SLOTS);
 	}
 }
 
@@ -509,17 +641,18 @@ static void u2_print_stat(void)
 			(unsigned long)dma_en, (unsigned int)ndtr,
 			(unsigned long)dma_lisr, (unsigned long)huart2.ErrorCode);
 
-	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu"CRLF,
-			(unsigned long)u2_rx_evt_cnt, (unsigned long)u2_rcv_cnt,
-			(unsigned long)u2_err_cnt, (unsigned long)u2_q_drop,
-			(unsigned long)u2_start_ok, (unsigned long)u2_start_busy,
-			(unsigned long)u2_start_err, (unsigned long)u2_stuck_cnt,
-			(unsigned long)u2_last_st, (unsigned long)u2_wd_cnt);
+	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu tdrop=%lu to=%lu"CRLF,
+			(unsigned long)u2_stat.rx_evt, (unsigned long)u2_stat.rcv,
+			(unsigned long)u2_stat.err, (unsigned long)u2_rxq.drop,
+			(unsigned long)u2_stat.start_ok, (unsigned long)u2_stat.start_busy,
+			(unsigned long)u2_stat.start_err, (unsigned long)u2_stat.stuck,
+			(unsigned long)u2_stat.last_st, (unsigned long)u2_stat.wd,
+			(unsigned long)u2_txq.drop, (unsigned long)u2_win.to_cnt);
 }
 
 void uart2_error_cb(void)
 {
-	u2_err_cnt++;
+	u2_stat.err++;
 
 	/* После ошибки линии приём уже мёртв, а колбэков больше не будет.
 	   Сдвигаем метку здоровья в прошлое: сторож перезапустит приём на

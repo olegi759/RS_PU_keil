@@ -314,9 +314,7 @@ void console_rcv(char * msg)
 		ulog_fmt(CONM"OK_VERSION %s"CRLF, VERSION);
 		cm4core_send_to_CM7_cmd(CORE_CMD_CONSOLE_RCV, (uint8_t *)msg, strlen(msg));
   	    mki_send_version();
-  	    HAL_Delay(50);
 		mkk_send_version(UART2_MUX_MKKL_1);
-  	    HAL_Delay(50);
 		mkk_send_version(UART2_MUX_MKKL_2);
 	}
 	else if (strcmp_s(msg, strlen(msg), "LED ")) {

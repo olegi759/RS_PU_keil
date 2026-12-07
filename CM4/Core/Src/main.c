@@ -298,6 +298,9 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 	if (huart == &huart6 ) {
 		HAL_UART6_TxCpltCallback();
 	}
+	else if (huart == &huart2) {
+		uart2_tx_cplt();
+	}
 
 }
 
@@ -971,9 +974,9 @@ int main(void)
 
 
 	  uart2_task_rx(); //МКИ МКК МУП
-	  uart6_task_rx(); //ПД УМ
-
 	  uart2_rx_watchdog();	// сторож приёма USART2
+	  uart2_tx_poll();		// окно обмена USART2
+	  uart6_task_rx(); //ПД УМ
 
 
 

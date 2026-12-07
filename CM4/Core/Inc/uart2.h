@@ -44,6 +44,8 @@ void uart2_task_rx(void);
 void uart2_task_tx(void);
 void uart2_rx_start(void);
 void uart2_rx_watchdog(void);
+void uart2_tx_poll(void);
+void uart2_tx_cplt(void);
 void uart2_error_cb(void);
 void HAL_UART2_RxEventCallback(uint16_t Size);
 //uint16_t * uart2_get_tx_buf(void);
