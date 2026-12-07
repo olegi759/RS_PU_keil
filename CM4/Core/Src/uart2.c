@@ -83,7 +83,8 @@ static u2_txq_t u2_txq;
 typedef enum {
 	U2_TR_IDLE = 0,
 	U2_TR_TX,
-	U2_TR_WAIT
+	U2_TR_WAIT,
+	U2_TR_PAUSE
 } u2_tr_state_t;
 
 typedef struct {
@@ -449,6 +450,30 @@ void uart2_tx_cplt(void)
 }
 
 
+/* Поставить в очередь паузу: заявка не передается, окно просто ждет ms.
+   Нужна, когда после команды (например REBOOT) устройство должно прийти в
+   себя и нельзя слать следующую команду сразу. */
+void uart2_pause(uint16_t ms)
+{
+	uint8_t next;
+
+	if (ms == 0) return;
+
+	next = (uint8_t)((u2_txq.head + 1U) % U2_TXQ_SLOTS);
+	if (next == u2_txq.tail) {			/* очередь заявок полна */
+		u2_txq.drop++;
+		return;
+	}
+
+	u2_txq.req[u2_txq.head].mux = 0;
+	u2_txq.req[u2_txq.head].retries = 0;
+	u2_txq.req[u2_txq.head].len = 0;	/* 0 - пауза, а не передача */
+	u2_txq.req[u2_txq.head].timeout_ms = ms;
+
+	u2_txq.head = next;
+}
+
+
 static void u2_tx_close(void)
 {
 	u2_txq.tail = (uint8_t)((u2_txq.tail + 1U) % U2_TXQ_SLOTS);
@@ -468,9 +493,16 @@ void uart2_tx_poll(void)
 	switch (u2_win.state) {
 	case U2_TR_IDLE:
 		if (u2_txq.tail == u2_txq.head) return;
-		if (huart2.gState != HAL_UART_STATE_READY) return;
 
 		r = &u2_txq.req[u2_txq.tail];
+
+		if (r->len == 0) {			/* пауза: линию не трогаем */
+			u2_win.tick = HAL_GetTick();
+			u2_win.state = U2_TR_PAUSE;
+			return;
+		}
+
+		if (huart2.gState != HAL_UART_STATE_READY) return;
 
 		/* Новый канал: всё, что успело прийти до сих пор, к нему не относится.
 		   Признак ответа сбрасываем здесь же - его выставит модуль, когда
@@ -530,6 +562,12 @@ void uart2_tx_poll(void)
 						(unsigned int)(u2_txq.req[u2_txq.tail].data[0] & 0xFF));
 				u2_tx_close();
 			}
+		}
+		break;
+
+	case U2_TR_PAUSE:
+		if (HAL_DiffTick(u2_win.tick) >= u2_txq.req[u2_txq.tail].timeout_ms) {
+			u2_tx_close();
 		}
 		break;
 

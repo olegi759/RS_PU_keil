@@ -44,6 +44,7 @@ typedef enum {
 void uart2_set_mux(uart2_mux_t mux);
 uart2_mux_t uart2_get_mux(void);
 void uart2_transmit(uart2_mux_t mux, uint16_t * packet, uint16_t packet_len);
+void uart2_pause(uint16_t ms);
 void uart2_task_rx(void);
 void uart2_task_tx(void);
 void uart2_rx_start(void);
