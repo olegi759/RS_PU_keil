@@ -56,7 +56,7 @@ static u2_rxq_t u2_rxq;
    Вызывающие только кладут заявку, передаёт её главный цикл (uart2_tx_poll).
    Глубина с запасом: во время инициализации до главного цикла набирается
    ~18 команд подряд (перезагрузки, версии, конфигурация МКК двух плат). */
-#define U2_TXQ_SLOTS	24
+#define U2_TXQ_SLOTS	32
 #define U2_WIN_MS		100U	/* окно ожидания ответа */
 #define U2_WIN_MS_MET	250U	/* MKK_CMD_LIN_MET: ответ через 100 мс + запись */
 #define U2_TX_TIMEOUT	20U		/* передача не завершилась - аварийный сброс */
@@ -134,24 +134,56 @@ static void u2_print_stat(void);
 
 
 /* ---------------------------------------------------------------------------
-   Трассировка кадров UART2 — для сравнения сборок "до/после" по логу.
+   УРОВЕНЬ ЛОГИРОВАНИЯ UART2.
 
-   Вывод идёт в неблокирующее кольцо софт-UART (2048 байт, разбирается в
-   прерывании TIM7), поэтому на тайминги транспорта трасса не влияет.
+     0 - ничего не печатать (боевой режим, максимум скорости);
+     1 - сокращенный: только строка статистики U2 cnt раз в 10 с и строки
+         U2 to с пропущенной командой;
+     2 - полный: плюс строка конфигурации U2 cfg и трасса принятых кадров R2
+         (для отладки транспорта).
 
-   Формат строки:
-     R2 <seq> <mux> <len> <crc16>     принятый кадр
-     T2 <seq> <mux> <len> <crc16>     переданный кадр (U2_TRACE_TX)
+   Строка статистики U2 cnt (все поля - накопительные счетчики):
+     rx    - сколько раз сработал прием: столько кадров физически принял DMA
+     rcv   - сколько кадров дошло до разбора (uart2_rcv), без служебных
+     err   - ошибки линии (ORE/FE/NE); по каждой срабатывает сторож приема
+     push  - сколько кадров не влезло в очередь приема (u2_rxq) и потеряно
+     ok    - успешных взводов приема: стартовый + по одному на кадр + сторож
+     b     - взводов приема, вернувших HAL_BUSY
+     se    - взводов приема, вернувших HAL_ERROR
+     stuck - взвод не удался, а RxState остался не READY (залипание)
+     st    - последний статус взвода: 0 = OK, 1 = ERROR, 2 = BUSY
+     wd    - срабатываний сторожевого таймера приема (перезапусков)
+     tdrop - заявок не влезло в очередь передачи (u2_txq) и потеряно
+     to    - таймаутов окна: ответа не было даже после всех повторов
+     txerr - передач, которые не запустились или не завершились
+     flt   - отброшено служебных кадров (отладочный текст МКИ, команда 0x32)
+     rtry  - повторных отправок заявки по таймауту
 
-   mux: 0 = МКИ, 1 = МКК1, 2 = МКК2, 3 = МУП
-   crc16 - CRC-16/CCITT по младшим 8 битам слов кадра (для отпечатка).
+   Для сходимости: rx = rcv + flt, ok = rx + 1 (стартовый взвод) + wd.
 
-   U2_TRACE_FULL = 1 добавляет hex-дамп 9-битных слов кадра. Дамп печатается
-   только для необычных кадров (не 3/4/5/29/31 слов) и не больше
-   U2_TRACE_FULL_MAX раз - иначе консоль на 9600 не успевает и теряет строки.
+   Строка U2 cfg (печатается только на уровне 2):
+     dma   - приём через DMA (1) или через прерывания (0)
+     tr    - трасса кадров включена
+     arm   - приём взведён (RxState == BUSY_RX)
+     dm    - бит DMAR в USART2->CR3 (приём разрешён на уровне UART)
+     en    - бит EN потока DMA приёма
+     ndtr  - сколько слов осталось принять в текущем взводе
+     lisr  - флаги потока DMA приёма: FE/DME/TE/HT/TC
+     ec    - huart2.ErrorCode (16 = HAL_UART_ERROR_DMA)
+
+   Строка U2 to (уровень 1 и 2) - команда, на которую так и не пришел ответ:
+     mux   - канал: 0 = МКИ, 1 = МКК1, 2 = МКК2, 3 = МУП
+     cmd   - первый байт кадра запроса (код команды)
    --------------------------------------------------------------------------- */
-#define U2_TRACE			1
+#define U2_LOG_LEVEL		1
+
+/* Трасса кадров есть только на полном уровне */
+#define U2_TRACE			(U2_LOG_LEVEL >= 2)
 #define U2_TRACE_TX			0
+
+/* Hex-дамп 9-битных слов для необычных кадров (только вместе с трассой).
+   Печатается не больше U2_TRACE_FULL_MAX раз - иначе консоль на 9600
+   не успевает и теряет строки. */
 #define U2_TRACE_FULL		1
 #define U2_TRACE_FULL_MAX	30
 
@@ -557,9 +589,11 @@ void uart2_tx_poll(void)
 			}
 			else {
 				u2_win.to_cnt++;
+#if U2_LOG_LEVEL >= 1
 				ulog_fmt(CONM"U2 to mux=%u cmd=%02X"CRLF,
 						(unsigned int)u2_txq.req[u2_txq.tail].mux,
 						(unsigned int)(u2_txq.req[u2_txq.tail].data[0] & 0xFF));
+#endif
 				u2_tx_close();
 			}
 		}
@@ -695,9 +729,11 @@ void uart2_task_tx(void)
 */
 
 
-/* Диагностика приёма: печатается раз в 10 с вместе с опросом МУП. */
+/* Диагностика транспорта: печатается раз в 10 с вместе с опросом МУП.
+   Состав вывода зависит от U2_LOG_LEVEL (описание полей - выше, у уровня). */
 static void u2_print_stat(void)
 {
+#if U2_LOG_LEVEL >= 2
 	uint16_t ndtr = 0;
 	uint32_t dma_en = 0;
 	uint32_t dma_lisr = 0;
@@ -714,7 +750,9 @@ static void u2_print_stat(void)
 			(READ_BIT(USART2->CR3, USART_CR3_DMAR) != 0U) ? 1 : 0,
 			(unsigned long)dma_en, (unsigned int)ndtr,
 			(unsigned long)dma_lisr, (unsigned long)huart2.ErrorCode);
+#endif /* U2_LOG_LEVEL >= 2 */
 
+#if U2_LOG_LEVEL >= 1
 	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu tdrop=%lu to=%lu txerr=%lu flt=%lu rtry=%lu"CRLF,
 			(unsigned long)u2_stat.rx_evt, (unsigned long)u2_stat.rcv,
 			(unsigned long)u2_stat.err, (unsigned long)u2_rxq.drop,
@@ -724,6 +762,7 @@ static void u2_print_stat(void)
 			(unsigned long)u2_txq.drop, (unsigned long)u2_win.to_cnt,
 			(unsigned long)u2_win.tx_err, (unsigned long)u2_stat.flt,
 			(unsigned long)u2_win.retry);
+#endif /* U2_LOG_LEVEL >= 1 */
 }
 
 void uart2_error_cb(void)
@@ -748,15 +787,8 @@ void uart2_task_tx(void)
 		return;
 	}
 
-	if (mki_int_p) {
-
-		if (uart2_tick & 0x01) {
-			mki_send_key(); //раз в 100 мс
-			return;
-		}
-	}
-
-
+	/* Опрос клавиши МКИ больше не привязан к этому тику: им занимается
+	   mki_task() по фронту линии INT (см. mki.c). */
 
 	if (uart2_tick == 198) { //10 сек МУП
 		//ulog("Send MUP"CRLF);

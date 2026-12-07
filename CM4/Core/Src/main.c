@@ -982,6 +982,7 @@ int main(void)
 	  uart2_task_rx(); //МКИ МКК МУП
 	  uart2_rx_watchdog();	// сторож приёма USART2
 	  uart2_tx_poll();		// окно обмена USART2
+	  mki_task();			// опрос клавиши по фронту INT
 	  uart6_task_rx(); //ПД УМ
 
 

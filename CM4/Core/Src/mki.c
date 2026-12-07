@@ -34,6 +34,15 @@ static uint16_t mki_tx_buf[MAX_UART2_PACKET_SIZE];
 
 BOOL mki_int_p = FALSE;
 
+/* Опрос клавиши по фронту INT. МКИ отдает только текущее состояние клавиши,
+   поэтому после каждого фронта (нажатие и отпускание) нужен свой опрос. */
+#define MKI_KEY_PERIOD_MS	20U		/* не чаще одного запроса за это время */
+#define MKI_KEY_TRIES_MAX	3U		/* попыток на один фронт */
+
+static volatile BOOL mki_key_pending = FALSE;
+static uint8_t  mki_key_tries = 0;
+static uint32_t mki_key_tick = 0;
+
 
 
 
@@ -167,14 +176,18 @@ void mki_enable_led_from_lines(uint32_t lines, uint8_t color)
 //РћР±СЂР°Р±РѕС‚С‡РёРє РЅР° РЅР°Р¶Р°С‚РёРµ РєР»Р°РІРёС€С‹
 void mki_press(uint8_t key)
 {
+#if MKI_LOG_PRESS
 	ulog_fmt(CONM"mki press %s(%lu)"CRLF, mki_get_key_name(key), (unsigned long)HAL_GetTick());
+#endif
 	cm4core_button_press(key);
 }
 
 //РћР±СЂР°Р±РѕС‚С‡РёРє РЅР° РѕС‚Р¶Р°С‚РёРµ РєР»Р°РІРёС€С‹
 void mki_unpress(uint8_t key)
 {
+#if MKI_LOG_PRESS
 	ulog_fmt(CONM"mki unpress %s(%lu)"CRLF, mki_get_key_name(key), (unsigned long)HAL_GetTick());
+#endif
 	cm4core_button_unpress(key);
 }
 
@@ -229,8 +242,14 @@ BOOL mki_rcv(uint16_t * packet, uint16_t packet_len)
 				if (mki_old_key) mki_unpress(mki_old_key);
 				if (packet[1]) mki_press(packet[1]);
 				mki_old_key = packet[1];
+
+				/* состояние изменилось и подтверждено - ждём следующий фронт */
+				mki_key_pending = FALSE;
+				mki_int_p = FALSE;
 			}
-			mki_int_p = FALSE;
+			/* Ответ с тем же состоянием (в т.ч. "ничего не нажато") флаг не
+			   снимает: МКИ мог еще не увидеть нажатие, опрос продолжится
+			   до лимита попыток. */
 		break;
 
 		case MKI_CMD_VERSION:
@@ -273,17 +292,32 @@ void mki_int_change(void)
 {
 	mki_int_p = TRUE;
 
+	/* Любой фронт на линии INT - повод опросить клавишу заново.
+	   МКИ отдает только текущее состояние, поэтому после нажатия и после
+	   отпускания опрос нужен свой. */
+	mki_key_pending = TRUE;
+	mki_key_tries = 0;
+}
 
-	/*
-	if (PIN_GET(MKI_INT_P)) {
-		mki_int_button_state = MKI_INT_BUTTON_UNPRESS;
-		//fulog("1");
-	} else {
-		mki_int_button_state = MKI_INT_BUTTON_PRESS;
-		//fulog("2");
+
+/* Опрос клавиши. Вызывается из главного цикла каждый проход.
+   Первый запрос уходит сразу по фронту, дальше - не чаще раза в
+   MKI_KEY_PERIOD_MS, всего не больше MKI_KEY_TRIES_MAX попыток на фронт. */
+void mki_task(void)
+{
+	if (!mki_key_pending) return;
+
+	if (mki_key_tries >= MKI_KEY_TRIES_MAX) {
+		mki_key_pending = FALSE;
+		return;
 	}
-	mki_int_button_flag_fast = TRUE;
-	*/
+
+	if ((mki_key_tries > 0) && (HAL_DiffTick(mki_key_tick) < MKI_KEY_PERIOD_MS)) return;
+
+	mki_send_key();
+
+	mki_key_tick = HAL_GetTick();
+	mki_key_tries++;
 }
 
 

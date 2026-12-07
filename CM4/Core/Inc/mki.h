@@ -55,11 +55,16 @@ void mki_send_one_small_led(uint8_t number, uint8_t color);
 void mki_enable_led_from_lines(uint32_t lines, uint8_t color);
 
 void mki_int_change(void);
+void mki_task(void);
 
 
 #define MKI_INT_BUTTON_DEFAULT 	0
 #define MKI_INT_BUTTON_PRESS 	1
 #define MKI_INT_BUTTON_UNPRESS 	2
+
+/* Лог нажатий/отпусканий клавиш МКИ в консоль:
+   1 - печатать строки "mki press"/"mki unpress", 0 - не печатать. */
+#define MKI_LOG_PRESS			1
 
 //extern BOOL mki_int_button_state;
 extern BOOL mki_int_p;
