@@ -34,14 +34,23 @@ static uint16_t mki_tx_buf[MAX_UART2_PACKET_SIZE];
 
 BOOL mki_int_p = FALSE;
 
-/* Опрос клавиши по фронту INT. МКИ отдает только текущее состояние клавиши,
-   поэтому после каждого фронта (нажатие и отпускание) нужен свой опрос. */
-#define MKI_KEY_PERIOD_MS	20U		/* не чаще одного запроса за это время */
-#define MKI_KEY_TRIES_MAX	3U		/* попыток на один фронт */
+/* Опрос клавиши - только по фронту INT, чтобы не грузить процессор и шину.
+   МКИ держит последнее нажатие 200 мс, поэтому после каждого фронта делаем
+   короткую пачку запросов: первый сразу, остальные с шагом MKI_KEY_POLL_MS.
+   Пачка должна перекрыть окно удержания, иначе не увидим возврат в "ничего
+   не нажато" и повторное нажатие той же клавиши не даст события. */
+#define MKI_KEY_POLL_MS		50U		/* шаг опроса внутри пачки */
+#define MKI_KEY_TRIES_MAX	6U		/* 6 * 50 = 250 мс, перекрывает 200 мс */
 
 static volatile BOOL mki_key_pending = FALSE;
 static uint8_t  mki_key_tries = 0;
 static uint32_t mki_key_tick = 0;
+
+/* Отслеживание прерываний МКИ - для отладки пропадающих нажатий */
+static volatile uint32_t mki_int_tick = 0;
+static volatile uint16_t mki_int_cnt = 0;
+static volatile uint8_t  mki_int_level = 1;
+static uint16_t mki_int_logged = 0;
 
 
 
@@ -242,14 +251,9 @@ BOOL mki_rcv(uint16_t * packet, uint16_t packet_len)
 				if (mki_old_key) mki_unpress(mki_old_key);
 				if (packet[1]) mki_press(packet[1]);
 				mki_old_key = packet[1];
-
-				/* состояние изменилось и подтверждено - ждём следующий фронт */
-				mki_key_pending = FALSE;
-				mki_int_p = FALSE;
 			}
-			/* Ответ с тем же состоянием (в т.ч. "ничего не нажато") флаг не
-			   снимает: МКИ мог еще не увидеть нажатие, опрос продолжится
-			   до лимита попыток. */
+
+			mki_int_p = FALSE;
 		break;
 
 		case MKI_CMD_VERSION:
@@ -291,33 +295,46 @@ BOOL mki_rcv(uint16_t * packet, uint16_t packet_len)
 void mki_int_change(void)
 {
 	mki_int_p = TRUE;
+	mki_key_pending = TRUE;			/* опросить сразу, не ждать период */
+	mki_key_tries = 0;				/* начать пачку заново */
 
-	/* Любой фронт на линии INT - повод опросить клавишу заново.
-	   МКИ отдает только текущее состояние, поэтому после нажатия и после
-	   отпускания опрос нужен свой. */
-	mki_key_pending = TRUE;
-	mki_key_tries = 0;
+	/* Запоминаем событие; печать - из главного цикла (mki_task), потому что
+	   писать в кольцо консоли из прерывания нельзя - там один производитель. */
+	mki_int_tick = HAL_GetTick();
+	mki_int_level = (uint8_t)PIN_GET(MKI_INT_P);
+	mki_int_cnt++;
 }
 
 
 /* Опрос клавиши. Вызывается из главного цикла каждый проход.
-   Первый запрос уходит сразу по фронту, дальше - не чаще раза в
-   MKI_KEY_PERIOD_MS, всего не больше MKI_KEY_TRIES_MAX попыток на фронт. */
+   Работает только после фронта INT: короткая пачка запросов, первый сразу. */
 void mki_task(void)
 {
+	uint32_t now;
+
+#if MKI_LOG_INT
+	if (mki_int_cnt != mki_int_logged) {
+		mki_int_logged = mki_int_cnt;
+		ulog_fmt(CONM"mki int n=%u t=%lu pin=%u"CRLF,
+				(unsigned int)mki_int_cnt, (unsigned long)mki_int_tick,
+				(unsigned int)mki_int_level);
+	}
+#endif
+
 	if (!mki_key_pending) return;
 
 	if (mki_key_tries >= MKI_KEY_TRIES_MAX) {
-		mki_key_pending = FALSE;
+		mki_key_pending = FALSE;		/* пачка на этот фронт закончена */
 		return;
 	}
 
-	if ((mki_key_tries > 0) && (HAL_DiffTick(mki_key_tick) < MKI_KEY_PERIOD_MS)) return;
+	now = HAL_GetTick();
 
-	mki_send_key();
+	if ((mki_key_tries > 0) && (HAL_DiffTick(mki_key_tick) < MKI_KEY_POLL_MS)) return;
 
-	mki_key_tick = HAL_GetTick();
+	mki_key_tick = now;
 	mki_key_tries++;
+	mki_send_key();
 }
 
 

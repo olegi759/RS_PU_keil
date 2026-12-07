@@ -64,7 +64,11 @@ void mki_task(void);
 
 /* Лог нажатий/отпусканий клавиш МКИ в консоль:
    1 - печатать строки "mki press"/"mki unpress", 0 - не печатать. */
-#define MKI_LOG_PRESS			1
+#define MKI_LOG_PRESS			0
+
+/* Лог прерываний МКИ (каждый фронт линии INT): 1 - печатать, 0 - нет.
+   Нужен для поиска клавиш, нажатия которых не доходят до ПУ. */
+#define MKI_LOG_INT				0
 
 //extern BOOL mki_int_button_state;
 extern BOOL mki_int_p;
