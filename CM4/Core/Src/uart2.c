@@ -92,6 +92,7 @@ typedef struct {
 	uint32_t          tick;			// начало окна ожидания ответа
 	uint32_t          rcv;			// метка u2_stat.rcv на момент открытия окна
 	volatile uint32_t to_cnt;		// таймаутов окна
+	volatile uint32_t tx_err;		// передача не запустилась или не завершилась
 } u2_win_t;
 
 static u2_win_t u2_win;
@@ -458,6 +459,7 @@ static void u2_tx_close(void)
 void uart2_tx_poll(void)
 {
 	u2_txreq_t * r;
+	HAL_StatusTypeDef st;
 
 	switch (u2_win.state) {
 	case U2_TR_IDLE:
@@ -477,8 +479,14 @@ void uart2_tx_poll(void)
 		memcpy(uart2_tx_buf, r->data, r->len * 2);
 		u2_win.tx_done = FALSE;
 
-		if (HAL_UART_Transmit_IT(&huart2, (uint8_t *)uart2_tx_buf, r->len) != HAL_OK) {
-			u2_txq.drop++;
+#if U2_TX_DMA
+		st = HAL_UART_Transmit_DMA(&huart2, (uint8_t *)uart2_tx_buf, r->len);
+#else
+		st = HAL_UART_Transmit_IT(&huart2, (uint8_t *)uart2_tx_buf, r->len);
+#endif
+
+		if (st != HAL_OK) {
+			u2_win.tx_err++;
 			u2_tx_close();
 			return;
 		}
@@ -495,7 +503,7 @@ void uart2_tx_poll(void)
 		}
 		else if (HAL_DiffTick(u2_win.tx_tick) >= U2_TX_TIMEOUT) {
 			(void)HAL_UART_AbortTransmit(&huart2);
-			u2_txq.drop++;
+			u2_win.tx_err++;
 			u2_tx_close();
 		}
 		break;
@@ -641,13 +649,14 @@ static void u2_print_stat(void)
 			(unsigned long)dma_en, (unsigned int)ndtr,
 			(unsigned long)dma_lisr, (unsigned long)huart2.ErrorCode);
 
-	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu tdrop=%lu to=%lu"CRLF,
+	ulog_fmt(CONM"U2 cnt rx=%lu rcv=%lu err=%lu push=%lu ok=%lu b=%lu se=%lu stuck=%lu st=%lu wd=%lu tdrop=%lu to=%lu txerr=%lu"CRLF,
 			(unsigned long)u2_stat.rx_evt, (unsigned long)u2_stat.rcv,
 			(unsigned long)u2_stat.err, (unsigned long)u2_rxq.drop,
 			(unsigned long)u2_stat.start_ok, (unsigned long)u2_stat.start_busy,
 			(unsigned long)u2_stat.start_err, (unsigned long)u2_stat.stuck,
 			(unsigned long)u2_stat.last_st, (unsigned long)u2_stat.wd,
-			(unsigned long)u2_txq.drop, (unsigned long)u2_win.to_cnt);
+			(unsigned long)u2_txq.drop, (unsigned long)u2_win.to_cnt,
+			(unsigned long)u2_win.tx_err);
 }
 
 void uart2_error_cb(void)
