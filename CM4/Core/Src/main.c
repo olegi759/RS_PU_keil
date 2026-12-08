@@ -518,6 +518,7 @@ void timers_on_50ms(void)
 	uart2_task_tx(); //МКИ МКК МУП
 
 	uart6_task_tx(); //ПД УМ
+	uart6_rx_watchdog();	// сторож постоянного приёма ПД/УМ
 
 
 	softuart_console_task();
@@ -988,7 +989,6 @@ int main(void)
 	  uart2_rx_watchdog();	// сторож приёма USART2
 	  uart2_tx_poll();		// окно обмена USART2
 	  uart6_tx_poll();		// передача ПД/УМ (очередь заявок)
-	  uart6_rx_watchdog();	// сторож постоянного приёма ПД/УМ
 	  mki_task();			// опрос клавиши по фронту INT
 	  uart6_task_rx(); //ПД УМ
 

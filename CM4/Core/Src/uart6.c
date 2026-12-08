@@ -13,7 +13,6 @@
 //#include "mki.h"
 #include "math_util.h"
 #include "stm_util.h"
-#include "dynbuf_util.h"
 #include "str_util.h"
 //#include "console.h"
 #include "um.h"
@@ -29,7 +28,27 @@
 //#define DEBUG_UART6_CMD		UM_CMD_TEST_LINE
 
 
-static dynamic_buf_t uart6_dyn_buf = DYNAMIC_BUF_STATIC_INIT(20 * 1024) ;
+/* ---- приём: очередь принятых кадров ------------------------------------
+   Статическое кольцо слотов: в прерывании нет ни malloc, ни обхода списка -
+   только копирование в слот. Голову пишет только прерывание, хвост - только
+   главный цикл. Раньше здесь был dynamic_buf, а dynamic_buf_push() вызывал
+   malloc прямо из прерывания USART6: фрагментация и непредсказуемое время
+   в ISR. */
+#define U6_RXQ_SLOTS	8
+
+typedef struct {
+	uint8_t  mux;
+	uint16_t len;
+	uint8_t  data[MAX_UART6_PACKET_RX_SIZE];
+} u6_rxslot_t;
+
+typedef struct {
+	u6_rxslot_t       slot[U6_RXQ_SLOTS];
+	volatile uint8_t  head;				/* пишет только прерывание */
+	volatile uint8_t  tail;				/* пишет только главный цикл */
+} u6_rxq_t;
+
+static u6_rxq_t u6_rxq;
 
 static uint8_t uart6_rx_buf[MAX_UART6_PACKET_RX_SIZE];
 
@@ -59,7 +78,7 @@ static uint8_t uart6_tick = 0;
      sh    - событий приёма короче 7 байт (отброшено)
      bad   - отброшено по несовпадению длины (is_correct_datalen)
      crc   - отброшено по CRC16 (uart6_rcv)
-     ovf   - кадров не влезло в приёмный буфер (dynamic_buf_push)
+     ovf   - кадров не влезло в приёмную очередь (u6_rxq) и потеряно
      lin   - ошибок линии USART6 (ORE/FE/NE)
      arm   - успешных взводов приёма (старт + перевзводы из колбэка)
      wd    - срабатываний сторожа приёма (приём был не взведён дольше U6_RX_WD_MS)
@@ -236,6 +255,7 @@ static struct {
 	volatile uint32_t      start_tick;		/* начало передачи (для таймаута) */
 	volatile uint32_t      timeout_ms;
 	volatile uint32_t      last_end_tick;	/* конец последней передачи (пауза) */
+	volatile uint8_t       mux;				/* канал текущей передачи */
 	volatile BOOL          started;			/* была ли уже хоть одна передача */
 } u6_tx;
 
@@ -282,9 +302,10 @@ uart6_mux_t uart6_get_mux(void)
 #define U6_RX_WD_MS			200U	/* сколько терпим невзведённый приём */
 #define U6_RX_ARM_RETRY_MS	100U	/* тормоз повторов после неудачного взвода */
 
-static volatile uint32_t u6_rx_healthy_tick = 0;
 static BOOL u6_arm_failed = FALSE;
 static uint32_t u6_arm_fail_tick = 0;
+static BOOL u6_rx_bad = FALSE;			/* приём сломался, ждём U6_RX_WD_MS */
+static uint32_t u6_rx_bad_tick = 0;
 
 /* Взвести приём на следующий кадр. */
 void uart6_rx_start(void)
@@ -317,18 +338,27 @@ static BOOL u6_rx_is_healthy(void)
 	return TRUE;
 }
 
-/* Сторож приёма USART6. Вызывается из главного цикла.
-   Норма: приём взведён - просто отмечаем время. Если приём неисправен дольше
-   U6_RX_WD_MS, сбрасываем залипшее состояние HAL и взводим заново: колбэков
-   в таком состоянии уже не будет, других путей восстановления нет. */
+/* Сторож приёма USART6. Вызывается раз в 50 мс из timers_on_50ms(), а не из
+   главного цикла: на каждой итерации это стоило заметной доли времени
+   (частота цикла падала с ~281 до ~178 тыс/с). Перевзвод в U6_RX_WD_MS
+   (200 мс) при таком периоде всё равно срабатывает вовремя.
+   Норма: приём взведён - просто сбрасываем признак. Если приём неисправен
+   дольше U6_RX_WD_MS - сбрасываем залипшее состояние HAL и взводим заново:
+   колбэков в таком состоянии уже не будет. */
 void uart6_rx_watchdog(void)
 {
 	if (u6_rx_is_healthy()) {
-		u6_rx_healthy_tick = HAL_GetTick();
+		u6_rx_bad = FALSE;
 		return;
 	}
 
-	if (HAL_DiffTick(u6_rx_healthy_tick) < U6_RX_WD_MS) return;
+	if (!u6_rx_bad) {					/* приём только что сломался */
+		u6_rx_bad = TRUE;
+		u6_rx_bad_tick = HAL_GetTick();
+		return;
+	}
+
+	if (HAL_DiffTick(u6_rx_bad_tick) < U6_RX_WD_MS) return;
 
 	u6_stat.wd++;
 
@@ -339,6 +369,7 @@ void uart6_rx_watchdog(void)
 	huart6.ErrorCode = HAL_UART_ERROR_NONE;
 
 	u6_arm_failed = FALSE;
+	u6_rx_bad = FALSE;
 	uart6_rx_start();
 }
 
@@ -357,6 +388,8 @@ void HAL_UART6_TxCpltCallback(void)
 
 void HAL_UART6_RxEventCallback(uint16_t Size)
 {
+	uint8_t next;
+
 	u6_stat.rx++;
 
 	if (Size == 0) {					/* IDLE без данных */
@@ -385,12 +418,18 @@ void HAL_UART6_RxEventCallback(uint16_t Size)
 		return;
 	}
 
-	uart6_rx_buf[Size] = uart6_get_mux();
+	next = (uint8_t)((u6_rxq.head + 1U) % U6_RXQ_SLOTS);
 
-	uart6_dyn_buf.busy = TRUE;
-	if (dynamic_buf_push(&uart6_dyn_buf, uart6_rx_buf, Size + 1)) u6_stat.ok++;
-	else u6_stat.ovf++;
-	uart6_dyn_buf.busy = FALSE;
+	if (next != u6_rxq.tail) {
+		u6_rxq.slot[u6_rxq.head].mux = (uint8_t)uart6_get_mux();
+		u6_rxq.slot[u6_rxq.head].len = Size;
+		memcpy(u6_rxq.slot[u6_rxq.head].data, uart6_rx_buf, Size);
+		u6_rxq.head = next;
+		u6_stat.ok++;
+	}
+	else {
+		u6_stat.ovf++;					/* очередь полна - кадр отброшен */
+	}
 
 	uart6_rx_start();					/* перевзвод на следующий кадр */
 }
@@ -478,6 +517,7 @@ void uart6_tx_poll(void)
 
 	u6_tx.start_tick = HAL_GetTick();
 	u6_tx.timeout_ms = U6_TX_TMO_MS(r->len);
+	u6_tx.mux = (uint8_t)r->mux;
 	u6_tx.state = U6_TX_BUSY;
 
 	st = HAL_UART_Transmit_IT(&huart6, r->data, r->len);
@@ -507,7 +547,11 @@ void uart6_error_cb(void)
 {
 	u6_stat.lin++;
 
-	u6_rx_healthy_tick = HAL_GetTick() - U6_RX_WD_MS;
+	/* После ошибки линии приём уже мёртв, а колбэков больше не будет:
+	   помечаем его сломанным "давно", чтобы сторож перевзвёл приём
+	   на ближайшей проверке. */
+	u6_rx_bad = TRUE;
+	u6_rx_bad_tick = HAL_GetTick() - U6_RX_WD_MS;
 }
 
 
@@ -567,7 +611,11 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 		case UART6_MUX_P1C:
 			//pd_rcv(UART6_MUX_P1C, packet, packet_len);
 			cm4core_pd_rcv(packet, packet_len);
-			mux_pd_rcv_tick[UART6_MUX_P1C][packet[1]] = HAL_GetTick();
+			/* packet[1] - адрес источника; индексируем только известные 1/2,
+			   иначе запись уходит за границу mux_pd_rcv_tick[4][3] */
+			if ((packet[1] >= 1) && (packet[1] <= 2)) {
+				mux_pd_rcv_tick[UART6_MUX_P1C][packet[1]] = HAL_GetTick();
+			}
 		break;
 		case UART6_MUX_EXT_AMP:
 			um_rcv(packet, packet_len);
@@ -575,7 +623,9 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 		case UART6_MUX_P2C:
 			//pd_rcv(UART6_MUX_P2C, packet, packet_len);
 			cm4core_pd_rcv(packet, packet_len);
-			mux_pd_rcv_tick[UART6_MUX_P2C][packet[1]] = HAL_GetTick();
+			if ((packet[1] >= 1) && (packet[1] <= 2)) {
+				mux_pd_rcv_tick[UART6_MUX_P2C][packet[1]] = HAL_GetTick();
+			}
 		break;
 		case UART6_MUX_TMP:
 		break;
@@ -589,38 +639,46 @@ void uart6_transmit_to_pd_nomux(uint8_t * packet, uint16_t packet_len)
 {
 	uint32_t diff1, diff2;
 	uart6_mux_t mux;
+	uint8_t addr;
 
+	if (!packet || !packet_len) return;
 
-	diff1 = HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P1C][packet[0]]);
-	diff2 = HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P2C][packet[0]]);
+	/* packet[0] - адрес получателя; широковещательный (0xFF) и прочие
+	   значения не должны попадать в индекс mux_pd_rcv_tick[4][3]. */
+	addr = packet[0];
+	if ((addr < 1) || (addr > 2)) addr = 1;
 
+	diff1 = HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P1C][addr]);
+	diff2 = HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P2C][addr]);
 
 	mux = (diff2 < diff1 ? UART6_MUX_P2C : UART6_MUX_P1C);
 	uart6_transmit(mux, packet, packet_len);
 }
 
+/* Разобрать один принятый кадр из статической очереди. */
 void uart6_task_data(void)
 {
-	uint8_t buf[MAX_UART6_PACKET_TX_SIZE];
-	size_t len;
+	u6_rxslot_t * s;
 
-	if (dynamic_buf_pop(&uart6_dyn_buf, buf, sizeof(buf), &len)) {
-		uart6_rcv(buf[len - 1], buf, len - 1);
-	}
+	if (u6_rxq.tail == u6_rxq.head) return;			/* очередь пуста */
+
+	s = &u6_rxq.slot[u6_rxq.tail];
+
+	uart6_rcv(s->mux, s->data, s->len);
+
+	u6_rxq.tail = (uint8_t)((u6_rxq.tail + 1U) % U6_RXQ_SLOTS);
 }
 
 
 void uart6_task_rx(void)
 {
-	if (DYNAMIC_BUF_IS_EMPTY(uart6_dyn_buf)) return;
-	if (DYNAMIC_BUF_GET_BUSY(uart6_dyn_buf)) return;
 	uart6_task_data();
 }
 
 
 void pd_asnd_query(void)
 {
-
+	BOOL t1, t2;
 
 	switch (setting.pd_count) {
 		case 0: return;
@@ -645,8 +703,6 @@ void pd_asnd_query(void)
 		break;
 	}
 
-
-	BOOL t1, t2;
 
 	t1 = (HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P1C][pd_send_addr]) > 80000);
 	t2 = (HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P2C][pd_send_addr]) > 80000);
