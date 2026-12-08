@@ -22,6 +22,13 @@ typedef enum {
 #define MAX_UART6_PACKET_TX_SIZE 	400
 #define MAX_UART6_PACKET_RX_SIZE 	200
 
+/* Приём USART6 на кольцевом DMA (DMA2_Stream3, cyclic) вместо прерываний:
+   0 - вернуться на приём по прерываниям (ReceiveToIdle_IT). */
+#define U6_RX_DMA					1
+
+/* Передача USART6 через DMA2_Stream7 (normal): 0 - передача по прерываниям. */
+#define U6_TX_DMA					1
+
 void uart6_set_mux(uart6_mux_t mux);
 uart6_mux_t uart6_get_mux(void);
 //void uart6_transmit(uart6_mux_t mux, uint8_t * data, uint16_t data_len);

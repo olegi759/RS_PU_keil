@@ -186,7 +186,15 @@ void uarts_transmit_it_by_param(const huart_param_t * huart_param, uint8_t * pac
 	len = packet_len < huart_param->tx_buf_size ? packet_len : huart_param->tx_buf_size;
 	memcpy(huart_param->tx_buf, packet, len);
 
-	HAL_UART_Transmit_DMA(huart_param->huart, huart_param->tx_buf, len);
+	/* У USART1 больше нет TX-DMA (DMA2_Stream3 отдан CM4 под приём USART6) */
+	if (huart_param->huart->hdmatx != NULL)
+	{
+		HAL_UART_Transmit_DMA(huart_param->huart, huart_param->tx_buf, len);
+	}
+	else
+	{
+		HAL_UART_Transmit_IT(huart_param->huart, huart_param->tx_buf, len);
+	}
 	//uarts_transmit_it_tick = HAL_GetTick();
 
 

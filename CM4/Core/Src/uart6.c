@@ -50,7 +50,9 @@ typedef struct {
 
 static u6_rxq_t u6_rxq;
 
+#if !U6_RX_DMA
 static uint8_t uart6_rx_buf[MAX_UART6_PACKET_RX_SIZE];
+#endif
 
 static uint8_t uart6_tick = 0;
 
@@ -86,6 +88,7 @@ static uint8_t uart6_tick = 0;
      qmax  - максимальная глубина очереди передачи за прогон
      gap   - кадров, которые ждали в очереди больше U6_GAP_WAIT_MS
      qw    - суммарное ожидание кадров в очереди, мс
+     wl    - кадров отложено защитой "линия занята" (приём ещё не стих)
      blk   - суммарное время внутри uart6_transmit, мкс: на этапе 1 это только
              копирование заявки, а не передача
      blkmax- худший вызов uart6_transmit, мкс
@@ -124,6 +127,7 @@ typedef struct {
 	volatile uint32_t qmax;
 	volatile uint32_t gap;
 	volatile uint32_t qw;
+	volatile uint32_t wline;		/* кадров отложено защитой "линия занята" */
 	volatile uint32_t blk;
 	volatile uint32_t blkmax;
 	volatile uint32_t dly;
@@ -193,7 +197,7 @@ static void u6_print_stat(void)
 	u6_loop_last_tick = now;
 	hz = diff_ms ? (it * 1000U) / diff_ms : 0;
 
-	ulog_fmt(CONM"U6 cnt tx=%lu drop=%lu err=%lu tmo=%lu done=%lu rx=%lu ok=%lu sh=%lu bad=%lu crc=%lu ovf=%lu lin=%lu arm=%lu wd=%lu echo=%lu qmax=%lu gap=%lu qw=%lu blk=%lu blkmax=%lu dly=%lu"CRLF,
+	ulog_fmt(CONM"U6 cnt tx=%lu drop=%lu err=%lu tmo=%lu done=%lu rx=%lu ok=%lu sh=%lu bad=%lu crc=%lu ovf=%lu lin=%lu arm=%lu wd=%lu echo=%lu qmax=%lu gap=%lu qw=%lu wl=%lu blk=%lu blkmax=%lu dly=%lu"CRLF,
 			(unsigned long)u6_stat.tx, (unsigned long)u6_stat.drop,
 			(unsigned long)u6_stat.err, (unsigned long)u6_stat.tmo,
 			(unsigned long)u6_stat.done, (unsigned long)u6_stat.rx,
@@ -203,6 +207,7 @@ static void u6_print_stat(void)
 			(unsigned long)u6_stat.arm, (unsigned long)u6_stat.wd,
 			(unsigned long)u6_stat.echo, (unsigned long)u6_stat.qmax,
 			(unsigned long)u6_stat.gap, (unsigned long)u6_stat.qw,
+			(unsigned long)u6_stat.wline,
 			(unsigned long)u6_stat.blk, (unsigned long)u6_stat.blkmax,
 			(unsigned long)u6_stat.dly);
 
@@ -241,7 +246,8 @@ static u6_txq_t u6_txq;
    Одна передача в единицу времени. DE (UART_SAD_EN) поднимается перед стартом
    и снимается в прерывании по завершении - это момент после последнего
    стоп-бита, ровно как было при блокирующей передаче. */
-#define U6_TX_GAP_MS		50U		/* пауза между кадрами, как было раньше */
+#define U6_TX_GAP_MS		5U		/* пауза между кадрами (было 50 мс) */
+#define U6_LINE_IDLE_MS		3U		/* столько ждём тишины после последнего принятого байта */
 #define U6_GAP_WAIT_MS		5U		/* с какого ожидания в очереди считать gap */
 #define U6_TX_TMO_MS(len)	(10U + ((uint32_t)(len) / 10U))	/* 87 мкс/байт + запас */
 
@@ -295,10 +301,15 @@ uart6_mux_t uart6_get_mux(void)
 }
 
 /* ---- приём --------------------------------------------------------------
-   Приём взведён постоянно: один раз на старте (uart6_rx_start), затем
-   перевзводится прямо в колбэке приёма. Вокруг передачи USART6 приём больше
-   не снимается - раньше на каждый кадр приходилась пара
-   AbortReceive_IT / ReceiveToIdle_IT, и в этом окне ответ мог потеряться. */
+   Приём взведён постоянно: один раз на старте (uart6_rx_start), и больше не
+   перевзводится - ни на каждый кадр, ни вокруг передачи. Раньше на каждый
+   кадр приходилась пара AbortReceive_IT / ReceiveToIdle_IT, и в этом окне
+   ответ мог потеряться.
+
+   U6_RX_DMA = 1: DMA2_Stream3 в циклическом режиме непрерывно пишет в кольцо
+   u6_rx_ring. Кадры достаём по длине из заголовка ПИВ, IDLE служит признаком
+   конца пачки и ресинхронизации после обрывка.
+   U6_RX_DMA = 0: приём по прерываниям, кадр собирает HAL по IDLE. */
 #define U6_RX_WD_MS			200U	/* сколько терпим невзведённый приём */
 #define U6_RX_ARM_RETRY_MS	100U	/* тормоз повторов после неудачного взвода */
 
@@ -307,7 +318,119 @@ static uint32_t u6_arm_fail_tick = 0;
 static BOOL u6_rx_bad = FALSE;			/* приём сломался, ждём U6_RX_WD_MS */
 static uint32_t u6_rx_bad_tick = 0;
 
-/* Взвести приём на следующий кадр. */
+/* Когда последний раз принимали байты. По этой метке uart6_tx_poll() не
+   начинает кадр, пока линия не стихнет U6_LINE_IDLE_MS: пауза между кадрами
+   уменьшена до 5 мс, и без этой защиты можно заговорить поверх ответа. */
+static volatile uint32_t u6_rx_last_tick = 0;
+static BOOL u6_wl_counted = FALSE;		/* отложение по занятой линии уже посчитано */
+
+#if U6_RX_DMA
+extern DMA_HandleTypeDef hdma_usart6_rx;
+
+#define U6_RIN_SIZE			512U	/* кольцо приёма, байт (~44 мс линии) */
+#define U6_ASM_SIZE			MAX_UART6_PACKET_RX_SIZE	/* сборщик кадра */
+
+static uint8_t  u6_rx_ring[U6_RIN_SIZE];
+static uint16_t u6_rx_old_pos = 0;		/* сколько уже забрали из кольца */
+static uint8_t  u6_rx_asm[U6_ASM_SIZE];	/* линейный сборщик кадра */
+static uint16_t u6_rx_asm_len = 0;
+static uint8_t  u6_rx_asm_mux = 0;
+
+/* Отдать готовый кадр в очередь разбора. */
+static void u6_rx_push_frame(const uint8_t * data, uint16_t len, uint8_t mux)
+{
+	uint8_t next = (uint8_t)((u6_rxq.head + 1U) % U6_RXQ_SLOTS);
+
+	if (next == u6_rxq.tail) {
+		u6_stat.ovf++;
+		return;
+	}
+
+	u6_rxq.slot[u6_rxq.head].mux = mux;
+	u6_rxq.slot[u6_rxq.head].len = len;
+	memcpy(u6_rxq.slot[u6_rxq.head].data, data, len);
+	u6_rxq.head = next;
+	u6_stat.ok++;
+}
+
+/* Разобрать сборщик: пока в нём есть целый кадр - отдаём его в очередь. */
+static void u6_rx_parse(void)
+{
+	uint16_t total;
+
+	while (u6_rx_asm_len >= 7U) {
+		total = (uint16_t)(6U + ((uint16_t)u6_rx_asm[2] << 8) + u6_rx_asm[3]);
+
+		if ((total < 7U) || (total > U6_ASM_SIZE)) {
+			/* длина в заголовке бессмысленная - ищем следующий кадр */
+			u6_stat.bad++;
+			u6_rx_asm_len--;
+			memmove(u6_rx_asm, &u6_rx_asm[1], u6_rx_asm_len);
+			continue;
+		}
+
+		if (u6_rx_asm_len < total) return;			/* ждём остаток */
+
+		if (!is_correct_crc16(u6_rx_asm, total)) {
+			u6_stat.crc++;
+			u6_rx_asm_len--;
+			memmove(u6_rx_asm, &u6_rx_asm[1], u6_rx_asm_len);
+			continue;
+		}
+
+		u6_rx_push_frame(u6_rx_asm, total, u6_rx_asm_mux);
+
+		u6_rx_asm_len = (uint16_t)(u6_rx_asm_len - total);
+		if (u6_rx_asm_len) memmove(u6_rx_asm, &u6_rx_asm[total], u6_rx_asm_len);
+	}
+}
+
+/* Забрать из кольца новые байты и разобрать то, что сложилось в кадры.
+   idle = TRUE - линия замолчала: недобранный хвост выбрасываем. */
+static void u6_rx_ring_poll(BOOL idle)
+{
+	uint16_t pos, delta, start, first;
+
+	pos = (uint16_t)(U6_RIN_SIZE - __HAL_DMA_GET_COUNTER(&hdma_usart6_rx));
+	if (pos >= U6_RIN_SIZE) pos = 0;	/* NDTR = 0 на моменте переполнения */
+
+	delta = (uint16_t)((pos + U6_RIN_SIZE - u6_rx_old_pos) % U6_RIN_SIZE);
+	start = u6_rx_old_pos;
+	u6_rx_old_pos = pos;
+
+	if (delta) {
+		u6_rx_last_tick = HAL_GetTick();
+		u6_rx_asm_mux = (uint8_t)uart6_get_mux();
+
+		if (((uint32_t)u6_rx_asm_len + delta) > U6_ASM_SIZE) {
+			/* не успеваем разбирать - теряем накопленное */
+			u6_stat.ovf++;
+			u6_rx_asm_len = 0;
+		}
+
+		first = (uint16_t)(U6_RIN_SIZE - start);
+		if (first > delta) first = delta;
+
+		memcpy(&u6_rx_asm[u6_rx_asm_len], &u6_rx_ring[start], first);
+		if (delta > first) {
+			memcpy(&u6_rx_asm[u6_rx_asm_len + first], &u6_rx_ring[0],
+					(size_t)(delta - first));
+		}
+		u6_rx_asm_len = (uint16_t)(u6_rx_asm_len + delta);
+
+		u6_rx_parse();
+	}
+
+	if (idle && u6_rx_asm_len) {
+		/* пачка закончилась, а целого кадра нет - это обрывок */
+		u6_stat.bad++;
+		u6_rx_asm_len = 0;
+	}
+}
+#endif /* U6_RX_DMA */
+
+/* Взвести приём. В DMA-режиме - один раз на старте (дальше поток идёт сам),
+   в режиме прерываний - заново на каждый кадр. */
 void uart6_rx_start(void)
 {
 	HAL_StatusTypeDef st;
@@ -317,7 +440,13 @@ void uart6_rx_start(void)
 	/* После неудачного взвода не дёргаем HAL каждый проход главного цикла. */
 	if (u6_arm_failed && (HAL_DiffTick(u6_arm_fail_tick) < U6_RX_ARM_RETRY_MS)) return;
 
+#if U6_RX_DMA
+	st = HAL_UARTEx_ReceiveToIdle_DMA(&huart6, u6_rx_ring, U6_RIN_SIZE);
+	u6_rx_old_pos = 0;
+	u6_rx_asm_len = 0;
+#else
 	st = HAL_UARTEx_ReceiveToIdle_IT(&huart6, uart6_rx_buf, sizeof(uart6_rx_buf));
+#endif
 
 	if (st == HAL_OK) {
 		u6_stat.arm++;
@@ -334,7 +463,14 @@ void uart6_rx_start(void)
 static BOOL u6_rx_is_healthy(void)
 {
 	if (huart6.RxState != HAL_UART_STATE_BUSY_RX) return FALSE;
+
+#if U6_RX_DMA
+	if (READ_BIT(USART6->CR3, USART_CR3_DMAR) == 0U) return FALSE;
+	if ((DMA2_Stream3->CR & DMA_SxCR_EN) == 0U) return FALSE;
+#else
 	if (READ_BIT(USART6->CR1, USART_CR1_RXNEIE_RXFNEIE) == 0U) return FALSE;
+#endif
+
 	return TRUE;
 }
 
@@ -364,6 +500,10 @@ void uart6_rx_watchdog(void)
 
 	(void)HAL_UART_AbortReceive(&huart6);
 
+#if U6_RX_DMA
+	(void)HAL_DMA_Abort(&hdma_usart6_rx);
+#endif
+
 	huart6.RxState = HAL_UART_STATE_READY;
 	huart6.ReceptionType = HAL_UART_RECEPTION_STANDARD;
 	huart6.ErrorCode = HAL_UART_ERROR_NONE;
@@ -388,9 +528,19 @@ void HAL_UART6_TxCpltCallback(void)
 
 void HAL_UART6_RxEventCallback(uint16_t Size)
 {
+#if U6_RX_DMA
+	BOOL idle;
+
+	(void)Size;							/* в кольцевом режиме позицию берём из NDTR */
+	idle = (huart6.RxEventType == HAL_UART_RXEVENT_IDLE) ? TRUE : FALSE;
+
+	if (idle) u6_stat.rx++;				/* считаем пачки, а не HT/TC */
+	u6_rx_ring_poll(idle);
+#else
 	uint8_t next;
 
 	u6_stat.rx++;
+	if (Size) u6_rx_last_tick = HAL_GetTick();
 
 	if (Size == 0) {					/* IDLE без данных */
 		uart6_rx_start();
@@ -432,6 +582,7 @@ void HAL_UART6_RxEventCallback(uint16_t Size)
 	}
 
 	uart6_rx_start();					/* перевзвод на следующий кадр */
+#endif /* U6_RX_DMA */
 }
 
 
@@ -503,6 +654,28 @@ void uart6_tx_poll(void)
 
 	if (u6_tx.started && (HAL_DiffTick(u6_tx.last_end_tick) < U6_TX_GAP_MS)) return;
 
+#if U6_RX_DMA
+	/* Байты могли прийти, но событие приёма ещё не сработало (IDLE будет в
+	   конце кадра). Тогда позиция DMA уже сдвинулась - считаем линию занятой
+	   и обновляем метку, иначе можно заговорить посреди чужого кадра. */
+	if ((uint16_t)(U6_RIN_SIZE - __HAL_DMA_GET_COUNTER(&hdma_usart6_rx)) != u6_rx_old_pos) {
+		u6_rx_last_tick = HAL_GetTick();
+	}
+#endif
+
+	/* Линия только что принимала: пауза 5 мс мала, поэтому ждём тишины
+	   U6_LINE_IDLE_MS после последнего принятого байта. Иначе можно начать
+	   кадр поверх ответа панели, который ещё не договорил. */
+	if ((u6_rx_last_tick != 0) &&
+			(HAL_DiffTick(u6_rx_last_tick) < U6_LINE_IDLE_MS)) {
+		if (!u6_wl_counted) {
+			u6_wl_counted = TRUE;
+			u6_stat.wline++;
+		}
+		return;
+	}
+	u6_wl_counted = FALSE;
+
 	r = &u6_txq.req[u6_txq.tail];
 
 	waited = HAL_DiffTick(r->tick);
@@ -520,7 +693,11 @@ void uart6_tx_poll(void)
 	u6_tx.mux = (uint8_t)r->mux;
 	u6_tx.state = U6_TX_BUSY;
 
+#if U6_TX_DMA
+	st = HAL_UART_Transmit_DMA(&huart6, r->data, r->len);
+#else
 	st = HAL_UART_Transmit_IT(&huart6, r->data, r->len);
+#endif
 
 	if (st != HAL_OK) {
 		PIN_CLR(UART_SAD_EN);

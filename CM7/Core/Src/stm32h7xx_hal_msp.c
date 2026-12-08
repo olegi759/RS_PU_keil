@@ -609,6 +609,12 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
 
     __HAL_LINKDMA(huart,hdmarx,hdma_usart1_rx);
 
+    /* USART1_TX Init - ОТКЛЮЧЕНО: DMA2_Stream3 отдан CM4 под кольцевой приём
+       USART6 (ПД/УМ). Передача по USART1 не используется: uarts_transmit_piv()
+       шлёт только на линии 4/5/7/8. hdmatx не связываем - при попытке
+       HAL_UART_Transmit_DMA(&huart1) код уйдёт в Transmit_IT по проверке
+       hdmatx == NULL в uarts_transmit_it_by_param(). */
+#if 0
     /* USART1_TX Init */
     hdma_usart1_tx.Instance = DMA2_Stream3;
     hdma_usart1_tx.Init.Request = DMA_REQUEST_USART1_TX;
@@ -626,6 +632,7 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
     }
 
     __HAL_LINKDMA(huart,hdmatx,hdma_usart1_tx);
+#endif
 
     /* USART1 interrupt Init */
     HAL_NVIC_SetPriority(USART1_IRQn, 0, 0);
@@ -683,6 +690,12 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
 
     __HAL_LINKDMA(huart,hdmarx,hdma_usart3_rx);
 
+    /* USART3_TX Init - ОТКЛЮЧЕНО: DMA2_Stream7 отдан CM4 под передачу USART6
+       (ПД/УМ). Передача по USART3 не используется: uarts_transmit_piv() шлёт
+       только на линии 4/5/7/8. hdmatx не связываем - при попытке передачи
+       код уйдёт в Transmit_IT по проверке hdmatx == NULL в
+       uarts_transmit_it_by_param(). */
+#if 0
     /* USART3_TX Init */
     hdma_usart3_tx.Instance = DMA2_Stream7;
     hdma_usart3_tx.Init.Request = DMA_REQUEST_USART3_TX;
@@ -700,6 +713,7 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
     }
 
     __HAL_LINKDMA(huart,hdmatx,hdma_usart3_tx);
+#endif
 
     /* USART3 interrupt Init */
     HAL_NVIC_SetPriority(USART3_IRQn, 0, 0);

@@ -103,6 +103,8 @@ DMA_HandleTypeDef hdma_spi6_tx;
 
 DMA_HandleTypeDef hdma_usart2_rx;
 DMA_HandleTypeDef hdma_usart2_tx;
+DMA_HandleTypeDef hdma_usart6_rx;
+DMA_HandleTypeDef hdma_usart6_tx;
 
 TIM_HandleTypeDef htim7;
 

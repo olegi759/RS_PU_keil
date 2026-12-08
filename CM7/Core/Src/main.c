@@ -1254,15 +1254,21 @@ static void MX_DMA_Init(void)
   /* DMA2_Stream2_IRQn interrupt configuration */
   HAL_NVIC_SetPriority(DMA2_Stream2_IRQn, 0, 0);
   HAL_NVIC_EnableIRQ(DMA2_Stream2_IRQn);
-  /* DMA2_Stream3_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA2_Stream3_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA2_Stream3_IRQn);
+  /* DMA2_Stream3_IRQn interrupt configuration
+     ОТКЛЮЧЕНО: DMA2_Stream3 принадлежит CM4 (кольцевой приём USART6).
+     Обработчик на CM7 пустой, но при включённом NVIC он бы входил в
+     прерывание по чужим флагам. */
+  //HAL_NVIC_SetPriority(DMA2_Stream3_IRQn, 0, 0);
+  //HAL_NVIC_EnableIRQ(DMA2_Stream3_IRQn);
   /* DMA2_Stream6_IRQn interrupt configuration */
   HAL_NVIC_SetPriority(DMA2_Stream6_IRQn, 0, 0);
   HAL_NVIC_EnableIRQ(DMA2_Stream6_IRQn);
-  /* DMA2_Stream7_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA2_Stream7_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA2_Stream7_IRQn);
+  /* DMA2_Stream7_IRQn interrupt configuration
+     ОТКЛЮЧЕНО: DMA2_Stream7 принадлежит CM4 (передача USART6).
+     Обработчик на CM7 пустой, но при включённом NVIC он бы входил в
+     прерывание по чужим флагам. */
+  //HAL_NVIC_SetPriority(DMA2_Stream7_IRQn, 0, 0);
+  //HAL_NVIC_EnableIRQ(DMA2_Stream7_IRQn);
 
 }
 
