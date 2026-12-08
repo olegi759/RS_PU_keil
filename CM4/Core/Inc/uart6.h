@@ -29,6 +29,10 @@ void uart6_transmit_piv(uart6_mux_t mux, uint8_t daddr, uint8_t saddr, uint8_t c
 void uart6_task_rx(void);
 void uart6_task_tx(void);
 
+/* Диагностика транспорта USART6: вызывать первой строкой главного цикла.
+   Считает время итераций цикла (DWT->CYCCNT) и печатает метрики в U6 cnt. */
+void uart6_loop_probe(void);
+
 void HAL_UART6_RxEventCallback(uint16_t Size);
 void HAL_UART6_TxCpltCallback(void);
 //uint8_t * uart6_get_tx_buf(void);

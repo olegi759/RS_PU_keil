@@ -355,14 +355,16 @@ void pcm1753_SaiAudioBufferFill(void)
 		if (rc) {
 			SaiAudioBufferSetZero(SaiAudioBuffeIndex, rc / 2); //РµСЃР»Рё РІ Р±СѓС„РµСЂРµ SaiAudioBuffer РЅРµ С…РІР°С‚Р°РµС‚ РґР°РЅРЅС‹С… -> 0
 			if (!SaiDataFinish) {
-				fulog_fmt(CONM"pcm1753: SAI empty (need %lu bytes)"CRLF, (unsigned long)(sizeof(SaiAudioBufferDma[SaiAudioBuffeIndex]) - rc));
+				/* Log disabled: "SAI empty" is normal while playing music and
+				   floods the 9600 console, hiding the UART6 metrics. */
+				//fulog_fmt(CONM"pcm1753: SAI empty (need %lu bytes)"CRLF, (unsigned long)(sizeof(SaiAudioBufferDma[SaiAudioBuffeIndex]) - rc));
 				pcm1753_on_sai_empty();
 			}
 		} else {
 			if (SaiChangeIndex && SaiDmaNeedFill[!SaiAudioBuffeIndex]) { //РµСЃР»Рё СЃРјРµРЅРёР»СЃСЏ РёРЅРґРµРєСЃ Р° Р”РњРђ РїСЂРµРґС‹РґСѓС‰РµРіРѕ РЅРµ Р·Р°РїРѕР»РЅРµРЅРѕ
 				SaiDmaNeedFill[!SaiAudioBuffeIndex] = FALSE;
 				if (!SaiDataFinish) {
-					fulog(CONM"pcm1753: SAI empty"CRLF);
+					//fulog(CONM"pcm1753: SAI empty"CRLF);
 					pcm1753_on_sai_empty();
 				}
 			}

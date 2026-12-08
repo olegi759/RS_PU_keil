@@ -932,6 +932,8 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
+	  uart6_loop_probe();	// метрика: длительность итерации главного цикла
+
 
 	  cm4_tick_now = HAL_GetTick();
 	  if (cm4_tick_now != cm4_tick_old) {
