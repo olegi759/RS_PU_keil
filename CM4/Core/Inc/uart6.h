@@ -29,6 +29,11 @@ void uart6_transmit_piv(uart6_mux_t mux, uint8_t daddr, uint8_t saddr, uint8_t c
 void uart6_task_rx(void);
 void uart6_task_tx(void);
 
+/* Неблокирующая передача: заявки копятся в статической очереди (uart6_transmit),
+   отправляет их главный цикл через uart6_tx_poll(). */
+void uart6_tx_poll(void);
+void uart6_error_cb(void);
+
 /* Диагностика транспорта USART6: вызывать первой строкой главного цикла.
    Считает время итераций цикла (DWT->CYCCNT) и печатает метрики в U6 cnt. */
 void uart6_loop_probe(void);

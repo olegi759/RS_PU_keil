@@ -32,10 +32,8 @@
 static dynamic_buf_t uart6_dyn_buf = DYNAMIC_BUF_STATIC_INIT(20 * 1024) ;
 
 static uint8_t uart6_rx_buf[MAX_UART6_PACKET_RX_SIZE];
-static uint8_t uart6_tx_buf[MAX_UART6_PACKET_TX_SIZE];
 
 static uint8_t uart6_tick = 0;
-static uint32_t uart6_send_tick = 0;
 
 
 /* ---------------------------------------------------------------------------
@@ -50,21 +48,26 @@ static uint32_t uart6_send_tick = 0;
      1 - строка U6 cnt и строка U6 loop раз в ~4 с;
      2 - плюс трасса кадров T6/R6 (hex-дамп) для отладки протокола.
 
-   Строка U6 cnt (все поля накопительные, кроме отмеченных):
+   Строка U6 cnt (все поля накопительные):
      tx    - вызовов uart6_transmit (заявок на передачу)
-     dl    - из них с ожиданием паузы 50 мс (HAL_Delay внутри transmit)
-     err   - HAL_UART_Transmit вернул не HAL_OK
-     done  - прерываний по завершении передачи (HAL_UART6_TxCpltCallback)
-     drop  - заявок потеряно в очереди передачи (появится на этапе 1)
+     drop  - заявок не влезло в очередь передачи (u6_txq) и потеряно
+     err   - передач, которые HAL_UART_Transmit_IT/DMA не запустил
+     tmo   - передач, прерванных по таймауту
+     done  - завершений передачи (HAL_UART6_TxCpltCallback)
      rx    - срабатываний приёма (HAL_UART6_RxEventCallback)
      ok    - кадров положено в приёмный буфер
      sh    - событий приёма короче 7 байт (отброшено)
      bad   - отброшено по несовпадению длины (is_correct_datalen)
      crc   - отброшено по CRC16 (uart6_rcv)
      ovf   - кадров не влезло в приёмный буфер (dynamic_buf_push)
-     blk   - суммарное время внутри uart6_transmit, мкс
+     lin   - ошибок линии USART6 (ORE/FE/NE)
+     qmax  - максимальная глубина очереди передачи за прогон
+     gap   - кадров, которые ждали паузу U6_TX_GAP_MS перед отправкой
+     qw    - суммарное ожидание кадров в очереди, мс
+     blk   - суммарное время внутри uart6_transmit, мкс: на этапе 1 это только
+             копирование заявки, а не передача
      blkmax- худший вызов uart6_transmit, мкс
-     dly   - суммарное время в HAL_Delay, мкс
+     dly   - суммарное время в HAL_Delay, мкс (на этапе 1 должно остаться 0)
 
    Строка U6 loop:
      it    - итераций главного цикла за окно печати
@@ -82,16 +85,20 @@ static uint32_t uart6_send_tick = 0;
 
 typedef struct {
 	volatile uint32_t tx;
-	volatile uint32_t dl;
-	volatile uint32_t err;
-	volatile uint32_t done;
 	volatile uint32_t drop;
+	volatile uint32_t err;
+	volatile uint32_t tmo;
+	volatile uint32_t done;
 	volatile uint32_t rx;
 	volatile uint32_t ok;
 	volatile uint32_t sh;
 	volatile uint32_t bad;
 	volatile uint32_t crc;
 	volatile uint32_t ovf;
+	volatile uint32_t lin;
+	volatile uint32_t qmax;
+	volatile uint32_t gap;
+	volatile uint32_t qw;
 	volatile uint32_t blk;
 	volatile uint32_t blkmax;
 	volatile uint32_t dly;
@@ -161,13 +168,15 @@ static void u6_print_stat(void)
 	u6_loop_last_tick = now;
 	hz = diff_ms ? (it * 1000U) / diff_ms : 0;
 
-	ulog_fmt(CONM"U6 cnt tx=%lu dl=%lu err=%lu done=%lu drop=%lu rx=%lu ok=%lu sh=%lu bad=%lu crc=%lu ovf=%lu blk=%lu blkmax=%lu dly=%lu"CRLF,
-			(unsigned long)u6_stat.tx, (unsigned long)u6_stat.dl,
-			(unsigned long)u6_stat.err, (unsigned long)u6_stat.done,
-			(unsigned long)u6_stat.drop, (unsigned long)u6_stat.rx,
+	ulog_fmt(CONM"U6 cnt tx=%lu drop=%lu err=%lu tmo=%lu done=%lu rx=%lu ok=%lu sh=%lu bad=%lu crc=%lu ovf=%lu lin=%lu qmax=%lu gap=%lu qw=%lu blk=%lu blkmax=%lu dly=%lu"CRLF,
+			(unsigned long)u6_stat.tx, (unsigned long)u6_stat.drop,
+			(unsigned long)u6_stat.err, (unsigned long)u6_stat.tmo,
+			(unsigned long)u6_stat.done, (unsigned long)u6_stat.rx,
 			(unsigned long)u6_stat.ok, (unsigned long)u6_stat.sh,
 			(unsigned long)u6_stat.bad, (unsigned long)u6_stat.crc,
-			(unsigned long)u6_stat.ovf, (unsigned long)u6_stat.blk,
+			(unsigned long)u6_stat.ovf, (unsigned long)u6_stat.lin,
+			(unsigned long)u6_stat.qmax, (unsigned long)u6_stat.gap,
+			(unsigned long)u6_stat.qw, (unsigned long)u6_stat.blk,
 			(unsigned long)u6_stat.blkmax, (unsigned long)u6_stat.dly);
 
 	ulog_fmt(CONM"U6 loop it=%lu hz=%lu maxus=%lu o5=%lu o10=%lu o50=%lu"CRLF,
@@ -176,6 +185,50 @@ static void u6_print_stat(void)
 			(unsigned long)u6_loop_o10, (unsigned long)u6_loop_o50);
 #endif /* U6_LOG_LEVEL >= 1 */
 }
+
+
+/* ---- передача: очередь заявок ------------------------------------------
+   Вызывающие (опрос ПД/УМ, кадры из CM7 через CORE_CMD_PD_SEND) только кладут
+   заявку в статическое кольцо. Передаёт её главный цикл: uart6_tx_poll().
+   Глубина с запасом на пачку ответов панелей: на линии ПД может быть до
+   шести пультов, каждый ответ порождает ответ из CM7, а между кадрами
+   держится пауза U6_TX_GAP_MS. 16 слотов = 6,5 КБ статики (без malloc). */
+#define U6_TXQ_SLOTS	16
+
+typedef struct {
+	uint8_t  mux;
+	uint16_t len;
+	uint32_t tick;						// когда заявка поставлена в очередь
+	uint8_t  data[MAX_UART6_PACKET_TX_SIZE];
+} u6_txreq_t;
+
+typedef struct {
+	u6_txreq_t        req[U6_TXQ_SLOTS];
+	volatile uint8_t  head;				// пишет главный цикл
+	volatile uint8_t  tail;				// пишет главный цикл
+} u6_txq_t;
+
+static u6_txq_t u6_txq;
+
+/* ---- состояние передатчика ----------------------------------------------
+   Одна передача в единицу времени. DE (UART_SAD_EN) поднимается перед стартом
+   и снимается в прерывании по завершении - это момент после последнего
+   стоп-бита, ровно как было при блокирующей передаче. */
+#define U6_TX_GAP_MS		50U		/* пауза между кадрами, как было раньше */
+#define U6_TX_TMO_MS(len)	(10U + ((uint32_t)(len) / 10U))	/* 87 мкс/байт + запас */
+
+typedef enum {
+	U6_TX_IDLE = 0,
+	U6_TX_BUSY
+} u6_tx_state_t;
+
+static struct {
+	volatile u6_tx_state_t state;
+	volatile uint32_t      start_tick;		/* начало передачи (для таймаута) */
+	volatile uint32_t      timeout_ms;
+	volatile uint32_t      last_end_tick;	/* конец последней передачи (пауза) */
+	volatile BOOL          started;			/* была ли уже хоть одна передача */
+} u6_tx;
 
 
 void uart6_set_mux(uart6_mux_t mux)
@@ -212,11 +265,17 @@ uart6_mux_t uart6_get_mux(void)
 	else return UART6_MUX_EXT_AMP;
 }
 
+/* Передача завершена (прерывание по TC): снимаем DE, отмечаем конец кадра,
+   возвращаем приём. До этапа 2 приём взводится заново на каждую передачу. */
 void HAL_UART6_TxCpltCallback(void)
 {
 	u6_stat.done++;
 
-	PIN_CLR(UART_SAD_EN);
+	PIN_CLR(UART_SAD_EN); //DE(tx) - active high, RE(rx) - active low
+
+	u6_tx.last_end_tick = HAL_GetTick();
+	u6_tx.started = TRUE;
+	u6_tx.state = U6_TX_IDLE;
 
 	HAL_UARTEx_ReceiveToIdle_IT(&huart6, uart6_rx_buf, sizeof(uart6_rx_buf));
 }
@@ -244,13 +303,15 @@ void HAL_UART6_RxEventCallback(uint16_t Size)
 
 
 
+/* Поставить заявку на передачу. Ничего не передаёт и не ждёт: копирует кадр
+   в статическую очередь, отправляет его главный цикл (uart6_tx_poll).
+   Раньше здесь были HAL_Delay(до 50 мс) и блокирующий HAL_UART_Transmit -
+   именно они останавливали весь главный цикл. */
 void uart6_transmit(uart6_mux_t mux, uint8_t * packet, uint16_t packet_len)
 {
-	uint32_t diff;
-	uint32_t c0, d0, us;
-	HAL_StatusTypeDef st;
-
-
+	u6_txreq_t * r;
+	uint8_t next, used;
+	uint32_t c0, us;
 
 	if (!packet || !packet_len) return;
 
@@ -258,56 +319,110 @@ void uart6_transmit(uart6_mux_t mux, uint8_t * packet, uint16_t packet_len)
 	c0 = DWT->CYCCNT;
 	u6_stat.tx++;
 
-	diff = HAL_DiffTick(uart6_send_tick);
-	if (diff < 50) {
-		u6_stat.dl++;
-		d0 = DWT->CYCCNT;
-		HAL_Delay(50 - diff);
-		u6_stat.dly += u6_us_since(d0);
+	next = (uint8_t)((u6_txq.head + 1U) % U6_TXQ_SLOTS);
+
+	if (next == u6_txq.tail) {
+		u6_stat.drop++;						/* очередь полна */
 	}
-	HAL_UART_AbortReceive_IT(&huart6);
-	//HAL_UART_AbortTransmit_IT(&huart6);
+	else if (packet_len > MAX_UART6_PACKET_TX_SIZE) {
+		u6_stat.drop++;						/* кадр не влезает в слот */
+	}
+	else {
+		r = &u6_txq.req[u6_txq.head];
+		r->mux = (uint8_t)mux;
+		r->len = packet_len;
+		r->tick = HAL_GetTick();
+		memcpy(r->data, packet, packet_len);
 
+		u6_txq.head = next;
 
-	uart6_set_mux(mux);
-
-	memcpy(uart6_tx_buf, packet, packet_len);
-
-	PIN_SET(UART_SAD_EN); //DE(tx) - active high, RE(rx) - active low
-	st = HAL_UART_Transmit(&huart6, uart6_tx_buf, packet_len, HAL_MAX_DELAY);
-	if (st != HAL_OK) u6_stat.err++;
-	//HAL_UART_Transmit_IT(&huart6, uart6_tx_buf, packet_len);
-	PIN_CLR(UART_SAD_EN);
-
-	uart6_send_tick = HAL_GetTick();
-	HAL_UARTEx_ReceiveToIdle_IT(&huart6, uart6_rx_buf, sizeof(uart6_rx_buf));
+		used = (uint8_t)((u6_txq.head + U6_TXQ_SLOTS - u6_txq.tail) % U6_TXQ_SLOTS);
+		if (used > u6_stat.qmax) u6_stat.qmax = used;
+	}
 
 	us = u6_us_since(c0);
 	u6_stat.blk += us;
 	if (us > u6_stat.blkmax) u6_stat.blkmax = us;
+}
+
+
+/* Отправить следующую заявку, если линия свободна и выдержана пауза.
+   Вызывается из главного цикла, не блокирует и ничего не ждёт. */
+void uart6_tx_poll(void)
+{
+	u6_txreq_t * r;
+	HAL_StatusTypeDef st;
+	uint32_t waited;
+
+	/* Страховка: в простое приём должен быть взведён. Если его снял обрыв
+	   передачи или ошибка линии - взводим снова (на этапе 2 это станет
+	   отдельным сторожем). */
+	if ((u6_tx.state == U6_TX_IDLE) && (huart6.RxState != HAL_UART_STATE_BUSY_RX)) {
+		(void)HAL_UARTEx_ReceiveToIdle_IT(&huart6, uart6_rx_buf, sizeof(uart6_rx_buf));
+	}
+
+	if (u6_tx.state == U6_TX_BUSY) {
+		if (HAL_DiffTick(u6_tx.start_tick) < u6_tx.timeout_ms) return;
+
+		/* Кадр не уложился в отведённое время: обрываем, живём дальше. */
+		(void)HAL_UART_AbortTransmit(&huart6);
+		PIN_CLR(UART_SAD_EN);
+		HAL_UARTEx_ReceiveToIdle_IT(&huart6, uart6_rx_buf, sizeof(uart6_rx_buf));
+		u6_tx.started = TRUE;
+		u6_tx.last_end_tick = HAL_GetTick();
+		u6_tx.state = U6_TX_IDLE;
+		u6_stat.tmo++;
+	}
+
+	if (u6_txq.tail == u6_txq.head) return;				/* заявок нет */
+
+	if (u6_tx.started && (HAL_DiffTick(u6_tx.last_end_tick) < U6_TX_GAP_MS)) return;
+
+	r = &u6_txq.req[u6_txq.tail];
+
+	waited = HAL_DiffTick(r->tick);
+	if (waited > U6_TX_GAP_MS) {
+		u6_stat.gap++;
+		u6_stat.qw += waited;
+	}
+
+	/* До этапа 2 приём снимается на время передачи, как было раньше. */
+	(void)HAL_UART_AbortReceive_IT(&huart6);
+
+	uart6_set_mux((uart6_mux_t)r->mux);
+
+	PIN_SET(UART_SAD_EN); //DE(tx) - active high, RE(rx) - active low
+
+	u6_tx.start_tick = HAL_GetTick();
+	u6_tx.timeout_ms = U6_TX_TMO_MS(r->len);
+	u6_tx.state = U6_TX_BUSY;
+
+	st = HAL_UART_Transmit_IT(&huart6, r->data, r->len);
+
+	if (st != HAL_OK) {
+		PIN_CLR(UART_SAD_EN);
+		HAL_UARTEx_ReceiveToIdle_IT(&huart6, uart6_rx_buf, sizeof(uart6_rx_buf));
+		u6_tx.started = TRUE;
+		u6_tx.last_end_tick = HAL_GetTick();
+		u6_tx.state = U6_TX_IDLE;
+		u6_stat.err++;
+	}
 
 #if U6_TRACE
-	ulog_fmt(CONM"T6(%d %d) ", (int)mux, (int)packet_len);
-	ulogmem(packet, packet_len, FALSE);
+	ulog_fmt(CONM"T6(%d %d) ", (int)r->mux, (int)r->len);
+	ulogmem(r->data, r->len, FALSE);
 	ulog(CRLF);
 #endif
 
-#ifdef DEBUG_UART6
+	u6_txq.tail = (uint8_t)((u6_txq.tail + 1U) % U6_TXQ_SLOTS);
+}
 
-#ifdef DEBUG_UART6_CMD
-	if (packet[4] == DEBUG_UART6_CMD) {
-#endif
 
-		ulog_fmt(CONM"t6(%d %d) ", mux, packet_len);
-		ulogmem(packet, packet_len, FALSE);
-		ulog(CRLF);
-
-#ifdef DEBUG_UART6_CMD
-	}
-#endif
-
-#endif
-
+/* Ошибки линии USART6 (ORE/FE/NE). До этапа 2 приём после них возвращает
+   ближайшая передача, поэтому здесь только счётчик. */
+void uart6_error_cb(void)
+{
+	u6_stat.lin++;
 }
 
 

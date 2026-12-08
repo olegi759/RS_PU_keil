@@ -267,6 +267,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 	UART_flush(huart);
 
 	if (huart == &huart2) uart2_error_cb();
+	else if (huart == &huart6) uart6_error_cb();
 	//fulog("Err"CRLF);
 }
 
@@ -984,6 +985,7 @@ int main(void)
 	  uart2_task_rx(); //МКИ МКК МУП
 	  uart2_rx_watchdog();	// сторож приёма USART2
 	  uart2_tx_poll();		// окно обмена USART2
+	  uart6_tx_poll();		// передача ПД/УМ (очередь заявок)
 	  mki_task();			// опрос клавиши по фронту INT
 	  uart6_task_rx(); //ПД УМ
 
