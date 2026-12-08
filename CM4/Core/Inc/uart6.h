@@ -34,6 +34,11 @@ void uart6_task_tx(void);
 void uart6_tx_poll(void);
 void uart6_error_cb(void);
 
+/* Постоянный приём: взводится один раз на старте, затем сам себя перевзводит
+   в колбэке приёма; сторож восстанавливает приём после ошибок линии. */
+void uart6_rx_start(void);
+void uart6_rx_watchdog(void);
+
 /* Диагностика транспорта USART6: вызывать первой строкой главного цикла.
    Считает время итераций цикла (DWT->CYCCNT) и печатает метрики в U6 cnt. */
 void uart6_loop_probe(void);

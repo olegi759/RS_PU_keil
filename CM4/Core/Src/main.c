@@ -739,6 +739,8 @@ int main(void)
   uart2_set_mux(UART2_MUX_EXT1);
   uart2_rx_start();		// постоянный приём USART2 на DMA
 
+  uart6_rx_start();		// постоянный приём USART6 (ПД/УМ)
+
   mki_send_reboot();
   HAL_Delay(100);
   mkk_send_reboot(UART2_MUX_MKKL_1);
@@ -986,6 +988,7 @@ int main(void)
 	  uart2_rx_watchdog();	// сторож приёма USART2
 	  uart2_tx_poll();		// окно обмена USART2
 	  uart6_tx_poll();		// передача ПД/УМ (очередь заявок)
+	  uart6_rx_watchdog();	// сторож постоянного приёма ПД/УМ
 	  mki_task();			// опрос клавиши по фронту INT
 	  uart6_task_rx(); //ПД УМ
 
