@@ -81,10 +81,16 @@ static struct {
    неблокирующую передачу и тем же набором счётчиков проверить результат
    ПОСЛЕ, чтобы сравнение было честным.
 
-   U6_LOG_LEVEL:
-     0 - молчать (боевой режим);
+   U6_LOG_LEVEL - единственный переключатель объёма диагностики:
+     0 - молчать (боевой режим): ничего не печатается, счётчики работают;
      1 - строка U6 cnt и строка U6 loop раз в ~4 с;
-     2 - плюс трасса кадров T6/R6 (hex-дамп) для отладки протокола.
+     2 - плюс замеры: U6 ans (ответ ПД на INFO_RES) и U6 led (задержка
+         индикации), печатаются только при изменении;
+     3 - плюс дампы битых кадров R6bad (до U6_BAD_DUMP_MAX штук);
+     4 - плюс трасса кадров T6/R6 (hex-дамп, до U6_TRACE_MAX штук).
+
+   Уровни только подавляют печать: счётчики (в том числе xtx) считаются
+   всегда, чтобы метрики не зависели от выбранного уровня.
 
    Строка U6 cnt (все поля накопительные):
      tx    - вызовов uart6_transmit (заявок на передачу)
@@ -123,8 +129,10 @@ static struct {
    из главного цикла, и блокирует его на HAL_Delay + время передачи. Всё, что
    ждёт цикла (окно UART2, консоль, сеть, МКИ), стоит ровно столько же.
    --------------------------------------------------------------------------- */
+#ifndef U6_LOG_LEVEL
 #define U6_LOG_LEVEL		1
-#define U6_TRACE			(U6_LOG_LEVEL >= 2)
+#endif
+#define U6_TRACE			(U6_LOG_LEVEL >= 4)
 #define U6_CYC_PER_US		(BASE_CM4_FREQUENCY / 1000000U)
 
 typedef struct {
@@ -175,6 +183,16 @@ static struct {
 	uint32_t led_printed;		/* сколько уже напечатали */
 	uint32_t bad_printed;		/* сколько битых кадров уже напечатали */
 	uint32_t last_rx_tick;		/* когда пришёл предыдущий целый кадр */
+
+	/* Замер ответа ПД на наш INFO_RES: метка на момент отправки и статистика
+	   времени до следующего кадра от того же адреса. */
+	BOOL     pend;				/* ждём кадр от pend_addr */
+	uint8_t  pend_addr;
+	uint32_t pend_cyc;			/* CYCCNT в момент отправки */
+	uint32_t ans_n;
+	uint32_t ans_sum_us;
+	uint32_t ans_max_us;
+	uint32_t ans_printed;
 } u6_diag;
 
 /* Диагностика: счётчик тактов ядра для замеров в микросекундах. */
@@ -264,6 +282,7 @@ static void u6_print_stat(void)
 			(unsigned long)u6_loop.max_us, (unsigned long)u6_loop.o5,
 			(unsigned long)u6_loop.o10, (unsigned long)u6_loop.o50);
 
+#if U6_LOG_LEVEL >= 2
 	if (u6_diag.led_n != u6_diag.led_printed) {
 		u6_diag.led_printed = u6_diag.led_n;
 		ulog_fmt(CONM"U6 led n=%lu avg=%lu max=%lu ms"CRLF,
@@ -271,6 +290,15 @@ static void u6_print_stat(void)
 				(unsigned long)(u6_diag.led_sum / u6_diag.led_n),
 				(unsigned long)u6_diag.led_max);
 	}
+
+	if (u6_diag.ans_n != u6_diag.ans_printed) {
+		u6_diag.ans_printed = u6_diag.ans_n;
+		ulog_fmt(CONM"U6 ans n=%lu avg=%lu max=%lu us"CRLF,
+				(unsigned long)u6_diag.ans_n,
+				(unsigned long)(u6_diag.ans_sum_us / u6_diag.ans_n),
+				(unsigned long)u6_diag.ans_max_us);
+	}
+#endif /* U6_LOG_LEVEL >= 2 */
 #endif /* U6_LOG_LEVEL >= 1 */
 }
 
@@ -315,6 +343,7 @@ typedef enum {
 static struct {
 	volatile u6_tx_state_t state;
 	volatile uint32_t      start_tick;		/* начало передачи (для таймаута) */
+	volatile uint32_t      start_cyc;		/* CYCCNT начала передачи (для dts) */
 	volatile uint32_t      timeout_ms;
 	volatile uint32_t      last_end_tick;	/* конец последней передачи (пауза) */
 	volatile uint8_t       mux;				/* канал текущей передачи */
@@ -332,25 +361,53 @@ static struct {
 #define U6_BAD_DUMP_MAX		10U
 #define U6_OVERLAP_MS		5U	/* сколько мс после конца передачи считаем пересечением */
 
-static void u6_rx_bad_dump(const uint8_t * data, uint16_t len, uint8_t mux)
+static void u6_rx_bad_dump(const uint8_t * data, uint16_t frame_len, uint16_t avail, uint8_t mux)
 {
 	BOOL overlap;
-	uint32_t dt;
-
-	dt = HAL_DiffTick(u6_diag.last_rx_tick);
 
 	overlap = (u6_tx.state == U6_TX_BUSY) ||
 			(u6_tx.started && (HAL_DiffTick(u6_tx.last_end_tick) <= U6_OVERLAP_MS));
 	if (overlap) u6_stat.xtx++;
 
-	if (u6_diag.bad_printed >= U6_BAD_DUMP_MAX) return;
+#if U6_LOG_LEVEL >= 3
+	{
+		uint32_t dt, dts;
+		char dts_str[12];
 
-	u6_diag.bad_printed++;
+		dt = HAL_DiffTick(u6_diag.last_rx_tick);
 
-	ulog_fmt(CONM"R6bad(%d %d dt=%lu %s) ", (int)mux, (int)len,
-			(unsigned long)dt, (overlap ? "TX" : "--"));
-	ulogmem((uint8_t *)data, len, FALSE);
-	ulog(CRLF);
+		if (overlap) {
+			dts = u6_us_since(u6_tx.start_cyc);
+			snprintf(dts_str, sizeof(dts_str), "%lu", (unsigned long)dts);
+		}
+		else {
+			dts_str[0] = '-';
+			dts_str[1] = '-';
+			dts_str[2] = 0;
+		}
+
+		if (u6_diag.bad_printed >= U6_BAD_DUMP_MAX) return;
+
+		u6_diag.bad_printed++;
+
+		ulog_fmt(CONM"R6bad(%d %d/%d dt=%lu dts=%s) ", (int)mux, (int)frame_len,
+				(int)avail, (unsigned long)dt, dts_str);
+		ulogmem((uint8_t *)data, frame_len, FALSE);
+
+		/* Байты за объявленной длиной: если кадр панели на самом деле длиннее,
+		   его CRC лежит дальше, а не в последних двух байтах. */
+		if (avail > frame_len) {
+			ulog(" | ");
+			ulogmem((uint8_t *)&data[frame_len], (uint16_t)(avail - frame_len), FALSE);
+		}
+		ulog(CRLF);
+	}
+#else
+	(void)data;
+	(void)frame_len;
+	(void)avail;
+	(void)mux;
+#endif /* U6_LOG_LEVEL >= 3 */
 }
 
 
@@ -454,7 +511,7 @@ static void u6_rx_parse(void)
 
 		if (!is_correct_crc16(u6_ring.asm_buf, total)) {
 			u6_stat.crc++;
-			u6_rx_bad_dump(u6_ring.asm_buf, total, u6_ring.asm_mux);
+			u6_rx_bad_dump(u6_ring.asm_buf, total, u6_ring.asm_len, u6_ring.asm_mux);
 			u6_ring.asm_len--;
 			memmove(u6_ring.asm_buf, &u6_ring.asm_buf[1], u6_ring.asm_len);
 			continue;
@@ -770,6 +827,8 @@ void uart6_tx_poll(void)
 
 	PIN_SET(UART_SAD_EN); //DE(tx) - active high, RE(rx) - active low
 
+	u6_dwt_init();
+	u6_tx.start_cyc = DWT->CYCCNT;
 	u6_tx.start_tick = HAL_GetTick();
 	u6_tx.timeout_ms = U6_TX_TMO_MS(r->len);
 	u6_tx.mux = (uint8_t)r->mux;
@@ -787,6 +846,14 @@ void uart6_tx_poll(void)
 		u6_tx.last_end_tick = HAL_GetTick();
 		u6_tx.state = U6_TX_IDLE;
 		u6_stat.err++;
+	}
+	else if ((r->len >= 7U) && (r->data[4] == PD_CMD_INFO_RES)) {
+		/* Отдали панели состояние - засекаем, через сколько она пришлёт
+		   следующий кадр (u6_diag.pend_addr). */
+		u6_dwt_init();
+		u6_diag.pend = TRUE;
+		u6_diag.pend_addr = r->data[0];
+		u6_diag.pend_cyc = DWT->CYCCNT;
 	}
 
 #if U6_TRACE
@@ -837,6 +904,7 @@ void uart6_transmit_piv(uart6_mux_t mux, uint8_t daddr, uint8_t saddr, uint8_t c
    Полный цикл = 2*n*U6_PD_SLOT_MS (один ПД - 800 мс, два - 1,6 с).
    Пока поддерживаем до двух ПД: больше требует правки настроек и веба. */
 #define U6_PD_SLOT_MS	400U	/* длительность слота, мс */
+#define U6_PD_SLOT_TICKS	8U	/* столько тиков по 50 мс на слот */
 #define U6_PD_MAX		2U		/* сколько ПД поддерживаем сейчас */
 
 static struct {
@@ -875,7 +943,7 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 	//if (packet_len < 7) return;
 	if (!is_correct_crc16(packet, packet_len)) {
 		u6_stat.crc++;
-		u6_rx_bad_dump(packet, packet_len, mux);
+		u6_rx_bad_dump(packet, packet_len, packet_len, mux);
 		return;
 	}
 
@@ -885,6 +953,20 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 	}
 
 	u6_diag.last_rx_tick = HAL_GetTick();
+
+	/* Ответ на наш INFO_RES: пришёл следующий кадр от того же адреса.
+	   Меряем в микросекундах по CYCCNT. */
+	if (u6_diag.pend && (packet[1] == u6_diag.pend_addr)) {
+		uint32_t us;
+
+		u6_dwt_init();
+		us = u6_us_since(u6_diag.pend_cyc);
+
+		u6_diag.pend = FALSE;
+		u6_diag.ans_n++;
+		u6_diag.ans_sum_us += us;
+		if (us > u6_diag.ans_max_us) u6_diag.ans_max_us = us;
+	}
 
 #if U6_TRACE
 	if (u6_diag.printed < U6_TRACE_MAX) {
@@ -971,9 +1053,9 @@ void uart6_task_rx(void)
 
 void pd_asnd_query(void)
 {
-	uint8_t i, n, ch_idx, addr_idx, a;
-	uint32_t d1, d2, lost_ms;
-	uint8_t lost;
+	uint8_t n, ch_idx, addr_idx;
+	uint8_t info_req[MAX_PACKET_SIZE];
+	uint16_t info_len;
 
 	/* Список адресов из настройки: пока не больше двух ПД. */
 	n = 0;
@@ -999,30 +1081,18 @@ void pd_asnd_query(void)
 	u6_pd.cur_ch = (ch_idx == 0U ? UART6_MUX_P1C : UART6_MUX_P2C);
 	u6_pd.send_addr = u6_pd.addrs[addr_idx];
 
-	/* Связь: адрес потерян, если не слышен ни на одном канале дольше трёх
-	   полных циклов опроса. */
-	lost_ms = 3U * 2U * n * U6_PD_SLOT_MS;
-	lost = 0;
+	/* Запроса 0x55 больше нет: в каждом слоте сразу отдаём состояние.
+	   Синтезируем кадр INFO от имени панели и отдаём его в CM7 - там
+	   срабатывает тот же код, что и на принятый 0x40 (pd_rcv: case
+	   PD_CMD_INFO), и в очередь встаёт готовый INFO_RES для этой панели. */
+	info_len = create_piv_packet_cmd(info_req, setting.uart_local_addr,
+			u6_pd.send_addr, PD_CMD_INFO, NULL, 0);
+	cm4core_pd_rcv(info_req, info_len);
 
-	for (i = 0; i < n; i++) {
-		a = u6_pd.addrs[i];
-		d1 = HAL_DiffTick(u6_pd.rcv_tick[UART6_MUX_P1C][a]);
-		d2 = HAL_DiffTick(u6_pd.rcv_tick[UART6_MUX_P2C][a]);
-
-		if ((d1 > lost_ms) && (d2 > lost_ms)) {
-			fault_set(FAULT_PD_CON_1 + (a - 1));
-			lost++;
-		}
-		else {
-			fault_unset(FAULT_PD_CON_1 + (a - 1));
-		}
-	}
-
-	if (lost >= n) fault_set(FAULT_PD_RING);	/* молчат все активные адреса */
-	else fault_unset(FAULT_PD_RING);
-
+	/* Контроль связи по молчанию здесь невозможен: запросов больше нет, и в
+	   простое панель ничего не шлёт. FAULT_PD_CON_x / FAULT_PD_RING не
+	   выставляем - вернём, когда появится штатный признак присутствия. */
 	u6_diag.last_query_tick = HAL_GetTick();
-	uart6_transmit_piv(u6_pd.cur_ch, u6_pd.send_addr, setting.uart_local_addr, PD_CMD_QUERY, NULL, 0);
 
 	/* Следующий слот. */
 	u6_pd.slot++;
@@ -1040,13 +1110,14 @@ void uart6_task_tx(void)
 		return;
 	}
 
-	if (u6_task.tick == 80) { //4 сек
-		u6_print_stat();
-		um_snd_query();
-	}
-	else if ((u6_task.tick & 0x07) == 0x07) { //400 млс
+	/* Слот опроса ПД: U6_PD_SLOT_TICKS тиков по 50 мс. */
+	if ((u6_task.tick % U6_PD_SLOT_TICKS) == 0) {
 		pd_asnd_query();
 	}
 
+	if (u6_task.tick >= 80) { //4 сек
+		u6_print_stat();
+		um_snd_query();
+	}
 
 }
