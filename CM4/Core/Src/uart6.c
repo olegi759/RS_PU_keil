@@ -50,11 +50,28 @@ typedef struct {
 
 static u6_rxq_t u6_rxq;
 
-#if !U6_RX_DMA
-static uint8_t uart6_rx_buf[MAX_UART6_PACKET_RX_SIZE];
-#endif
+/* ---- состояние по ролям -------------------------------------------------
+   Каждая структура описывает одну роль, даже если она одна: видно, какие
+   поля меняются вместе (взвод приёма и его сторож, тик периодики, проба
+   главного цикла), и не приходится держать десяток разноимённых статиков. */
 
-static uint8_t uart6_tick = 0;
+/* Тик периодики: 50 мс на единицу, полный цикл 0..80 (4,05 с). */
+static struct {
+	uint8_t tick;
+} u6_task;
+
+/* Состояние приёма: взвод, сторож и метка последнего принятого байта. */
+static struct {
+#if !U6_RX_DMA
+	uint8_t  buf[MAX_UART6_PACKET_RX_SIZE];	/* буфер HAL в режиме прерываний */
+#endif
+	BOOL     arm_failed;			/* взвод приёма не удался */
+	uint32_t arm_fail_tick;			/* когда не удался (тормоз повторов) */
+	BOOL     bad;					/* приём сломался, ждём U6_RX_WD_MS */
+	uint32_t bad_tick;
+	volatile uint32_t last_tick;	/* когда последний раз принимали байты */
+	BOOL     wl_counted;			/* отложение по занятой линии посчитано */
+} u6_rx;
 
 
 /* ---------------------------------------------------------------------------
@@ -89,6 +106,8 @@ static uint8_t uart6_tick = 0;
      gap   - кадров, которые ждали в очереди больше U6_GAP_WAIT_MS
      qw    - суммарное ожидание кадров в очереди, мс
      wl    - кадров отложено защитой "линия занята" (приём ещё не стих)
+     xtx   - битых кадров, чей приём шёл одновременно с нашей передачей
+             (прямое указание на наложение на линии)
      blk   - суммарное время внутри uart6_transmit, мкс: на этапе 1 это только
              копирование заявки, а не передача
      blkmax- худший вызов uart6_transmit, мкс
@@ -128,6 +147,7 @@ typedef struct {
 	volatile uint32_t gap;
 	volatile uint32_t qw;
 	volatile uint32_t wline;		/* кадров отложено защитой "линия занята" */
+	volatile uint32_t xtx;			/* битых кадров пришло во время нашей передачи */
 	volatile uint32_t blk;
 	volatile uint32_t blkmax;
 	volatile uint32_t dly;
@@ -135,17 +155,42 @@ typedef struct {
 
 static u6_stat_t u6_stat;
 
-static BOOL u6_dwt_ready = FALSE;
+/* ---- диагностика кадров и задержки индикации ----------------------------
+   Консоль 9600 не успевает за потоком кадров, поэтому трассу ограничиваем
+   U6_TRACE_MAX кадрами: этого хватает, чтобы увидеть, чем панель отвечает на
+   опрос и с какой задержкой.
+
+   Задержка индикации: метка ставится на кадре от ПД, а измеряется в момент,
+   когда из CM7 в CM4 пришла команда MKI_PAINT_LED_FROM_LINES - то есть путь
+   «панель -> CM4 -> CM7 -> CM4» без самой панели и МКИ. */
+#define U6_TRACE_MAX	40U		/* сколько кадров печатать в трассе */
+
+static struct {
+	uint32_t printed;			/* кадров уже напечатано */
+	uint32_t last_query_tick;	/* когда ушёл последний опрос ПД */
+	uint32_t pd_tick;			/* когда пришёл последний кадр от ПД */
+	uint32_t led_n;				/* сколько раз пришла команда на МКИ */
+	uint32_t led_sum;			/* суммарная задержка, мс */
+	uint32_t led_max;			/* худшая задержка, мс */
+	uint32_t led_printed;		/* сколько уже напечатали */
+	uint32_t bad_printed;		/* сколько битых кадров уже напечатали */
+	uint32_t last_rx_tick;		/* когда пришёл предыдущий целый кадр */
+} u6_diag;
+
+/* Диагностика: счётчик тактов ядра для замеров в микросекундах. */
+static struct {
+	BOOL ready;						/* DWT уже включён */
+} u6_dwt;
 
 /* DWT->CYCCNT: счётчик тактов ядра (240 МГц -> 4.17 нс). Тот же приём, что
    в console.c для LOGTEST, отдельной периферии не требует. */
 static void u6_dwt_init(void)
 {
-	if (u6_dwt_ready) return;
+	if (u6_dwt.ready) return;
 
 	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
 	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-	u6_dwt_ready = TRUE;
+	u6_dwt.ready = TRUE;
 }
 
 static uint32_t u6_us_since(uint32_t c0)
@@ -153,14 +198,16 @@ static uint32_t u6_us_since(uint32_t c0)
 	return (DWT->CYCCNT - c0) / U6_CYC_PER_US;
 }
 
-static uint32_t u6_loop_prev = 0;
-static volatile uint32_t u6_loop_it = 0;
-static volatile uint32_t u6_loop_max_us = 0;
-static volatile uint32_t u6_loop_o5 = 0;
-static volatile uint32_t u6_loop_o10 = 0;
-static volatile uint32_t u6_loop_o50 = 0;
-static uint32_t u6_loop_last_it = 0;
-static uint32_t u6_loop_last_tick = 0;
+/* Проба главного цикла: сколько итераций, худшая итерация, сколько было
+   дольше 5/10/50 мс. */
+static struct {
+	uint32_t prev;					/* CYCCNT предыдущей итерации */
+	volatile uint32_t it;			/* счётчик итераций */
+	volatile uint32_t max_us;		/* худшая итерация, мкс */
+	volatile uint32_t o5, o10, o50;
+	uint32_t last_it;
+	uint32_t last_tick;
+} u6_loop;
 
 void uart6_loop_probe(void)
 {
@@ -169,20 +216,20 @@ void uart6_loop_probe(void)
 	u6_dwt_init();
 
 	now = DWT->CYCCNT;
-	if (u6_loop_prev == 0) {
-		u6_loop_prev = now;
-		u6_loop_last_tick = HAL_GetTick();
+	if (u6_loop.prev == 0) {
+		u6_loop.prev = now;
+		u6_loop.last_tick = HAL_GetTick();
 		return;
 	}
 
-	dt = (now - u6_loop_prev) / U6_CYC_PER_US;
-	u6_loop_prev = now;
+	dt = (now - u6_loop.prev) / U6_CYC_PER_US;
+	u6_loop.prev = now;
 
-	u6_loop_it++;
-	if (dt > u6_loop_max_us) u6_loop_max_us = dt;
-	if (dt > 5000U) u6_loop_o5++;
-	if (dt > 10000U) u6_loop_o10++;
-	if (dt > 50000U) u6_loop_o50++;
+	u6_loop.it++;
+	if (dt > u6_loop.max_us) u6_loop.max_us = dt;
+	if (dt > 5000U) u6_loop.o5++;
+	if (dt > 10000U) u6_loop.o10++;
+	if (dt > 50000U) u6_loop.o50++;
 }
 
 static void u6_print_stat(void)
@@ -191,19 +238,20 @@ static void u6_print_stat(void)
 	uint32_t now, it, diff_ms, hz;
 
 	now = HAL_GetTick();
-	it = u6_loop_it - u6_loop_last_it;
-	u6_loop_last_it = u6_loop_it;
-	diff_ms = now - u6_loop_last_tick;
-	u6_loop_last_tick = now;
+	it = u6_loop.it - u6_loop.last_it;
+	u6_loop.last_it = u6_loop.it;
+	diff_ms = now - u6_loop.last_tick;
+	u6_loop.last_tick = now;
 	hz = diff_ms ? (it * 1000U) / diff_ms : 0;
 
-	ulog_fmt(CONM"U6 cnt tx=%lu drop=%lu err=%lu tmo=%lu done=%lu rx=%lu ok=%lu sh=%lu bad=%lu crc=%lu ovf=%lu lin=%lu arm=%lu wd=%lu echo=%lu qmax=%lu gap=%lu qw=%lu wl=%lu blk=%lu blkmax=%lu dly=%lu"CRLF,
+	ulog_fmt(CONM"U6 cnt tx=%lu drop=%lu err=%lu tmo=%lu done=%lu rx=%lu ok=%lu sh=%lu bad=%lu crc=%lu xtx=%lu ovf=%lu lin=%lu arm=%lu wd=%lu echo=%lu qmax=%lu gap=%lu qw=%lu wl=%lu blk=%lu blkmax=%lu dly=%lu"CRLF,
 			(unsigned long)u6_stat.tx, (unsigned long)u6_stat.drop,
 			(unsigned long)u6_stat.err, (unsigned long)u6_stat.tmo,
 			(unsigned long)u6_stat.done, (unsigned long)u6_stat.rx,
 			(unsigned long)u6_stat.ok, (unsigned long)u6_stat.sh,
 			(unsigned long)u6_stat.bad, (unsigned long)u6_stat.crc,
-			(unsigned long)u6_stat.ovf, (unsigned long)u6_stat.lin,
+			(unsigned long)u6_stat.xtx, (unsigned long)u6_stat.ovf,
+			(unsigned long)u6_stat.lin,
 			(unsigned long)u6_stat.arm, (unsigned long)u6_stat.wd,
 			(unsigned long)u6_stat.echo, (unsigned long)u6_stat.qmax,
 			(unsigned long)u6_stat.gap, (unsigned long)u6_stat.qw,
@@ -213,8 +261,16 @@ static void u6_print_stat(void)
 
 	ulog_fmt(CONM"U6 loop it=%lu hz=%lu maxus=%lu o5=%lu o10=%lu o50=%lu"CRLF,
 			(unsigned long)it, (unsigned long)hz,
-			(unsigned long)u6_loop_max_us, (unsigned long)u6_loop_o5,
-			(unsigned long)u6_loop_o10, (unsigned long)u6_loop_o50);
+			(unsigned long)u6_loop.max_us, (unsigned long)u6_loop.o5,
+			(unsigned long)u6_loop.o10, (unsigned long)u6_loop.o50);
+
+	if (u6_diag.led_n != u6_diag.led_printed) {
+		u6_diag.led_printed = u6_diag.led_n;
+		ulog_fmt(CONM"U6 led n=%lu avg=%lu max=%lu ms"CRLF,
+				(unsigned long)u6_diag.led_n,
+				(unsigned long)(u6_diag.led_sum / u6_diag.led_n),
+				(unsigned long)u6_diag.led_max);
+	}
 #endif /* U6_LOG_LEVEL >= 1 */
 }
 
@@ -265,6 +321,38 @@ static struct {
 	volatile BOOL          started;			/* была ли уже хоть одна передача */
 } u6_tx;
 
+/* Напечатать кадр, не прошедший CRC. По времени видно природу порчи:
+     dt   - сколько мс прошло с предыдущего целого кадра; малое dt (3...6 мс)
+            значит «панель ответила сразу после своего кадра», то есть кадр
+            наложился на нашу передачу;
+     TX   - приём шёл одновременно с нашей передачей.
+
+   Печатаем не больше U6_BAD_DUMP_MAX кадров за прогон, чтобы не забить
+   консоль 9600. */
+#define U6_BAD_DUMP_MAX		10U
+#define U6_OVERLAP_MS		5U	/* сколько мс после конца передачи считаем пересечением */
+
+static void u6_rx_bad_dump(const uint8_t * data, uint16_t len, uint8_t mux)
+{
+	BOOL overlap;
+	uint32_t dt;
+
+	dt = HAL_DiffTick(u6_diag.last_rx_tick);
+
+	overlap = (u6_tx.state == U6_TX_BUSY) ||
+			(u6_tx.started && (HAL_DiffTick(u6_tx.last_end_tick) <= U6_OVERLAP_MS));
+	if (overlap) u6_stat.xtx++;
+
+	if (u6_diag.bad_printed >= U6_BAD_DUMP_MAX) return;
+
+	u6_diag.bad_printed++;
+
+	ulog_fmt(CONM"R6bad(%d %d dt=%lu %s) ", (int)mux, (int)len,
+			(unsigned long)dt, (overlap ? "TX" : "--"));
+	ulogmem((uint8_t *)data, len, FALSE);
+	ulog(CRLF);
+}
+
 
 void uart6_set_mux(uart6_mux_t mux)
 {
@@ -307,22 +395,11 @@ uart6_mux_t uart6_get_mux(void)
    ответ мог потеряться.
 
    U6_RX_DMA = 1: DMA2_Stream3 в циклическом режиме непрерывно пишет в кольцо
-   u6_rx_ring. Кадры достаём по длине из заголовка ПИВ, IDLE служит признаком
+   u6_ring.ring. Кадры достаём по длине из заголовка ПИВ, IDLE служит признаком
    конца пачки и ресинхронизации после обрывка.
    U6_RX_DMA = 0: приём по прерываниям, кадр собирает HAL по IDLE. */
 #define U6_RX_WD_MS			200U	/* сколько терпим невзведённый приём */
 #define U6_RX_ARM_RETRY_MS	100U	/* тормоз повторов после неудачного взвода */
-
-static BOOL u6_arm_failed = FALSE;
-static uint32_t u6_arm_fail_tick = 0;
-static BOOL u6_rx_bad = FALSE;			/* приём сломался, ждём U6_RX_WD_MS */
-static uint32_t u6_rx_bad_tick = 0;
-
-/* Когда последний раз принимали байты. По этой метке uart6_tx_poll() не
-   начинает кадр, пока линия не стихнет U6_LINE_IDLE_MS: пауза между кадрами
-   уменьшена до 5 мс, и без этой защиты можно заговорить поверх ответа. */
-static volatile uint32_t u6_rx_last_tick = 0;
-static BOOL u6_wl_counted = FALSE;		/* отложение по занятой линии уже посчитано */
 
 #if U6_RX_DMA
 extern DMA_HandleTypeDef hdma_usart6_rx;
@@ -330,11 +407,15 @@ extern DMA_HandleTypeDef hdma_usart6_rx;
 #define U6_RIN_SIZE			512U	/* кольцо приёма, байт (~44 мс линии) */
 #define U6_ASM_SIZE			MAX_UART6_PACKET_RX_SIZE	/* сборщик кадра */
 
-static uint8_t  u6_rx_ring[U6_RIN_SIZE];
-static uint16_t u6_rx_old_pos = 0;		/* сколько уже забрали из кольца */
-static uint8_t  u6_rx_asm[U6_ASM_SIZE];	/* линейный сборщик кадра */
-static uint16_t u6_rx_asm_len = 0;
-static uint8_t  u6_rx_asm_mux = 0;
+/* Кольцевой приём: память кольца, позиция разбора и линейный сборщик кадра,
+   из которого парсер достаёт готовые кадры. */
+static struct {
+	uint8_t  ring[U6_RIN_SIZE];		/* кольцо, пишет DMA */
+	uint16_t old_pos;				/* сколько уже забрали из кольца */
+	uint8_t  asm_buf[U6_ASM_SIZE];	/* линейный сборщик кадра */
+	uint16_t asm_len;
+	uint8_t  asm_mux;				/* канал, на котором принята пачка */
+} u6_ring;
 
 /* Отдать готовый кадр в очередь разбора. */
 static void u6_rx_push_frame(const uint8_t * data, uint16_t len, uint8_t mux)
@@ -358,73 +439,74 @@ static void u6_rx_parse(void)
 {
 	uint16_t total;
 
-	while (u6_rx_asm_len >= 7U) {
-		total = (uint16_t)(6U + ((uint16_t)u6_rx_asm[2] << 8) + u6_rx_asm[3]);
+	while (u6_ring.asm_len >= 7U) {
+		total = (uint16_t)(6U + ((uint16_t)u6_ring.asm_buf[2] << 8) + u6_ring.asm_buf[3]);
 
 		if ((total < 7U) || (total > U6_ASM_SIZE)) {
 			/* длина в заголовке бессмысленная - ищем следующий кадр */
 			u6_stat.bad++;
-			u6_rx_asm_len--;
-			memmove(u6_rx_asm, &u6_rx_asm[1], u6_rx_asm_len);
+			u6_ring.asm_len--;
+			memmove(u6_ring.asm_buf, &u6_ring.asm_buf[1], u6_ring.asm_len);
 			continue;
 		}
 
-		if (u6_rx_asm_len < total) return;			/* ждём остаток */
+		if (u6_ring.asm_len < total) return;			/* ждём остаток */
 
-		if (!is_correct_crc16(u6_rx_asm, total)) {
+		if (!is_correct_crc16(u6_ring.asm_buf, total)) {
 			u6_stat.crc++;
-			u6_rx_asm_len--;
-			memmove(u6_rx_asm, &u6_rx_asm[1], u6_rx_asm_len);
+			u6_rx_bad_dump(u6_ring.asm_buf, total, u6_ring.asm_mux);
+			u6_ring.asm_len--;
+			memmove(u6_ring.asm_buf, &u6_ring.asm_buf[1], u6_ring.asm_len);
 			continue;
 		}
 
-		u6_rx_push_frame(u6_rx_asm, total, u6_rx_asm_mux);
+		u6_rx_push_frame(u6_ring.asm_buf, total, u6_ring.asm_mux);
 
-		u6_rx_asm_len = (uint16_t)(u6_rx_asm_len - total);
-		if (u6_rx_asm_len) memmove(u6_rx_asm, &u6_rx_asm[total], u6_rx_asm_len);
+		u6_ring.asm_len = (uint16_t)(u6_ring.asm_len - total);
+		if (u6_ring.asm_len) memmove(u6_ring.asm_buf, &u6_ring.asm_buf[total], u6_ring.asm_len);
 	}
 }
 
 /* Забрать из кольца новые байты и разобрать то, что сложилось в кадры.
    idle = TRUE - линия замолчала: недобранный хвост выбрасываем. */
-static void u6_rx_ring_poll(BOOL idle)
+static void u6_ring_process(BOOL idle)
 {
 	uint16_t pos, delta, start, first;
 
 	pos = (uint16_t)(U6_RIN_SIZE - __HAL_DMA_GET_COUNTER(&hdma_usart6_rx));
 	if (pos >= U6_RIN_SIZE) pos = 0;	/* NDTR = 0 на моменте переполнения */
 
-	delta = (uint16_t)((pos + U6_RIN_SIZE - u6_rx_old_pos) % U6_RIN_SIZE);
-	start = u6_rx_old_pos;
-	u6_rx_old_pos = pos;
+	delta = (uint16_t)((pos + U6_RIN_SIZE - u6_ring.old_pos) % U6_RIN_SIZE);
+	start = u6_ring.old_pos;
+	u6_ring.old_pos = pos;
 
 	if (delta) {
-		u6_rx_last_tick = HAL_GetTick();
-		u6_rx_asm_mux = (uint8_t)uart6_get_mux();
+		u6_rx.last_tick = HAL_GetTick();
+		u6_ring.asm_mux = (uint8_t)uart6_get_mux();
 
-		if (((uint32_t)u6_rx_asm_len + delta) > U6_ASM_SIZE) {
+		if (((uint32_t)u6_ring.asm_len + delta) > U6_ASM_SIZE) {
 			/* не успеваем разбирать - теряем накопленное */
 			u6_stat.ovf++;
-			u6_rx_asm_len = 0;
+			u6_ring.asm_len = 0;
 		}
 
 		first = (uint16_t)(U6_RIN_SIZE - start);
 		if (first > delta) first = delta;
 
-		memcpy(&u6_rx_asm[u6_rx_asm_len], &u6_rx_ring[start], first);
+		memcpy(&u6_ring.asm_buf[u6_ring.asm_len], &u6_ring.ring[start], first);
 		if (delta > first) {
-			memcpy(&u6_rx_asm[u6_rx_asm_len + first], &u6_rx_ring[0],
+			memcpy(&u6_ring.asm_buf[u6_ring.asm_len + first], &u6_ring.ring[0],
 					(size_t)(delta - first));
 		}
-		u6_rx_asm_len = (uint16_t)(u6_rx_asm_len + delta);
+		u6_ring.asm_len = (uint16_t)(u6_ring.asm_len + delta);
 
 		u6_rx_parse();
 	}
 
-	if (idle && u6_rx_asm_len) {
+	if (idle && u6_ring.asm_len) {
 		/* пачка закончилась, а целого кадра нет - это обрывок */
 		u6_stat.bad++;
-		u6_rx_asm_len = 0;
+		u6_ring.asm_len = 0;
 	}
 }
 #endif /* U6_RX_DMA */
@@ -438,23 +520,23 @@ void uart6_rx_start(void)
 	if (huart6.RxState != HAL_UART_STATE_READY) return;
 
 	/* После неудачного взвода не дёргаем HAL каждый проход главного цикла. */
-	if (u6_arm_failed && (HAL_DiffTick(u6_arm_fail_tick) < U6_RX_ARM_RETRY_MS)) return;
+	if (u6_rx.arm_failed && (HAL_DiffTick(u6_rx.arm_fail_tick) < U6_RX_ARM_RETRY_MS)) return;
 
 #if U6_RX_DMA
-	st = HAL_UARTEx_ReceiveToIdle_DMA(&huart6, u6_rx_ring, U6_RIN_SIZE);
-	u6_rx_old_pos = 0;
-	u6_rx_asm_len = 0;
+	st = HAL_UARTEx_ReceiveToIdle_DMA(&huart6, u6_ring.ring, U6_RIN_SIZE);
+	u6_ring.old_pos = 0;
+	u6_ring.asm_len = 0;
 #else
-	st = HAL_UARTEx_ReceiveToIdle_IT(&huart6, uart6_rx_buf, sizeof(uart6_rx_buf));
+	st = HAL_UARTEx_ReceiveToIdle_IT(&huart6, u6_rx.buf, sizeof(u6_rx.buf));
 #endif
 
 	if (st == HAL_OK) {
 		u6_stat.arm++;
-		u6_arm_failed = FALSE;
+		u6_rx.arm_failed = FALSE;
 	}
 	else {
-		u6_arm_failed = TRUE;
-		u6_arm_fail_tick = HAL_GetTick();
+		u6_rx.arm_failed = TRUE;
+		u6_rx.arm_fail_tick = HAL_GetTick();
 	}
 }
 
@@ -484,17 +566,17 @@ static BOOL u6_rx_is_healthy(void)
 void uart6_rx_watchdog(void)
 {
 	if (u6_rx_is_healthy()) {
-		u6_rx_bad = FALSE;
+		u6_rx.bad = FALSE;
 		return;
 	}
 
-	if (!u6_rx_bad) {					/* приём только что сломался */
-		u6_rx_bad = TRUE;
-		u6_rx_bad_tick = HAL_GetTick();
+	if (!u6_rx.bad) {					/* приём только что сломался */
+		u6_rx.bad = TRUE;
+		u6_rx.bad_tick = HAL_GetTick();
 		return;
 	}
 
-	if (HAL_DiffTick(u6_rx_bad_tick) < U6_RX_WD_MS) return;
+	if (HAL_DiffTick(u6_rx.bad_tick) < U6_RX_WD_MS) return;
 
 	u6_stat.wd++;
 
@@ -508,8 +590,8 @@ void uart6_rx_watchdog(void)
 	huart6.ReceptionType = HAL_UART_RECEPTION_STANDARD;
 	huart6.ErrorCode = HAL_UART_ERROR_NONE;
 
-	u6_arm_failed = FALSE;
-	u6_rx_bad = FALSE;
+	u6_rx.arm_failed = FALSE;
+	u6_rx.bad = FALSE;
 	uart6_rx_start();
 }
 
@@ -535,12 +617,12 @@ void HAL_UART6_RxEventCallback(uint16_t Size)
 	idle = (huart6.RxEventType == HAL_UART_RXEVENT_IDLE) ? TRUE : FALSE;
 
 	if (idle) u6_stat.rx++;				/* считаем пачки, а не HT/TC */
-	u6_rx_ring_poll(idle);
+	u6_ring_process(idle);
 #else
 	uint8_t next;
 
 	u6_stat.rx++;
-	if (Size) u6_rx_last_tick = HAL_GetTick();
+	if (Size) u6_rx.last_tick = HAL_GetTick();
 
 	if (Size == 0) {					/* IDLE без данных */
 		uart6_rx_start();
@@ -562,7 +644,7 @@ void HAL_UART6_RxEventCallback(uint16_t Size)
 		return;
 	}
 
-	if ((Size >= sizeof(uart6_rx_buf)) || !is_correct_datalen(uart6_rx_buf, Size)) {
+	if ((Size >= sizeof(u6_rx.buf)) || !is_correct_datalen(u6_rx.buf, Size)) {
 		u6_stat.bad++;
 		uart6_rx_start();
 		return;
@@ -573,7 +655,7 @@ void HAL_UART6_RxEventCallback(uint16_t Size)
 	if (next != u6_rxq.tail) {
 		u6_rxq.slot[u6_rxq.head].mux = (uint8_t)uart6_get_mux();
 		u6_rxq.slot[u6_rxq.head].len = Size;
-		memcpy(u6_rxq.slot[u6_rxq.head].data, uart6_rx_buf, Size);
+		memcpy(u6_rxq.slot[u6_rxq.head].data, u6_rx.buf, Size);
 		u6_rxq.head = next;
 		u6_stat.ok++;
 	}
@@ -658,23 +740,23 @@ void uart6_tx_poll(void)
 	/* Байты могли прийти, но событие приёма ещё не сработало (IDLE будет в
 	   конце кадра). Тогда позиция DMA уже сдвинулась - считаем линию занятой
 	   и обновляем метку, иначе можно заговорить посреди чужого кадра. */
-	if ((uint16_t)(U6_RIN_SIZE - __HAL_DMA_GET_COUNTER(&hdma_usart6_rx)) != u6_rx_old_pos) {
-		u6_rx_last_tick = HAL_GetTick();
+	if ((uint16_t)(U6_RIN_SIZE - __HAL_DMA_GET_COUNTER(&hdma_usart6_rx)) != u6_ring.old_pos) {
+		u6_rx.last_tick = HAL_GetTick();
 	}
 #endif
 
 	/* Линия только что принимала: пауза 5 мс мала, поэтому ждём тишины
 	   U6_LINE_IDLE_MS после последнего принятого байта. Иначе можно начать
 	   кадр поверх ответа панели, который ещё не договорил. */
-	if ((u6_rx_last_tick != 0) &&
-			(HAL_DiffTick(u6_rx_last_tick) < U6_LINE_IDLE_MS)) {
-		if (!u6_wl_counted) {
-			u6_wl_counted = TRUE;
+	if ((u6_rx.last_tick != 0) &&
+			(HAL_DiffTick(u6_rx.last_tick) < U6_LINE_IDLE_MS)) {
+		if (!u6_rx.wl_counted) {
+			u6_rx.wl_counted = TRUE;
 			u6_stat.wline++;
 		}
 		return;
 	}
-	u6_wl_counted = FALSE;
+	u6_rx.wl_counted = FALSE;
 
 	r = &u6_txq.req[u6_txq.tail];
 
@@ -708,9 +790,12 @@ void uart6_tx_poll(void)
 	}
 
 #if U6_TRACE
-	ulog_fmt(CONM"T6(%d %d) ", (int)r->mux, (int)r->len);
-	ulogmem(r->data, r->len, FALSE);
-	ulog(CRLF);
+	if (u6_diag.printed < U6_TRACE_MAX) {
+		u6_diag.printed++;
+		ulog_fmt(CONM"T6(%d %d) ", (int)r->mux, (int)r->len);
+		ulogmem(r->data, r->len, FALSE);
+		ulog(CRLF);
+	}
 #endif
 
 	u6_txq.tail = (uint8_t)((u6_txq.tail + 1U) % U6_TXQ_SLOTS);
@@ -727,8 +812,8 @@ void uart6_error_cb(void)
 	/* После ошибки линии приём уже мёртв, а колбэков больше не будет:
 	   помечаем его сломанным "давно", чтобы сторож перевзвёл приём
 	   на ближайшей проверке. */
-	u6_rx_bad = TRUE;
-	u6_rx_bad_tick = HAL_GetTick() - U6_RX_WD_MS;
+	u6_rx.bad = TRUE;
+	u6_rx.bad_tick = HAL_GetTick() - U6_RX_WD_MS;
 }
 
 
@@ -743,10 +828,25 @@ void uart6_transmit_piv(uart6_mux_t mux, uint8_t daddr, uint8_t saddr, uint8_t c
 }
 
 
-//время когда пришли данные с ПД
-static uint32_t mux_pd_rcv_tick[4][3]= {0};
-static uint8_t pd_send_addr = 1;
-static uart6_mux_t mux_pd_snd_query = UART6_MUX_P1C;
+/* Опрос ПД: расписание слотов «канал + адрес», по U6_PD_SLOT_MS на слот.
+   Внутри канала адреса идут по порядку, затем канал меняется:
+
+     слот 0 .. n-1    - P1C, адреса addrs[0..n-1]
+     слот n .. 2n-1   - P2C, адреса addrs[0..n-1]
+
+   Полный цикл = 2*n*U6_PD_SLOT_MS (один ПД - 800 мс, два - 1,6 с).
+   Пока поддерживаем до двух ПД: больше требует правки настроек и веба. */
+#define U6_PD_SLOT_MS	400U	/* длительность слота, мс */
+#define U6_PD_MAX		2U		/* сколько ПД поддерживаем сейчас */
+
+static struct {
+	uint8_t     addrs[U6_PD_MAX];	/* адреса опрашиваемых ПД */
+	uint8_t     n;					/* сколько их */
+	uint16_t    slot;				/* номер слота в цикле */
+	uint8_t     send_addr;			/* адрес текущего слота */
+	uart6_mux_t cur_ch;				/* канал текущего слота */
+	uint32_t    rcv_tick[4][3];		/* [канал][адрес] = когда слышали */
+} u6_pd = { { 0 }, 0, 0, 1, UART6_MUX_P1C, { { 0 } } };
 
 
 void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
@@ -775,13 +875,24 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 	//if (packet_len < 7) return;
 	if (!is_correct_crc16(packet, packet_len)) {
 		u6_stat.crc++;
+		u6_rx_bad_dump(packet, packet_len, mux);
 		return;
 	}
 
+	/* Кадр от панели: запоминаем момент для замера пути до индикации. */
+	if ((mux == UART6_MUX_P1C) || (mux == UART6_MUX_P2C)) {
+		u6_diag.pd_tick = HAL_GetTick();
+	}
+
+	u6_diag.last_rx_tick = HAL_GetTick();
+
 #if U6_TRACE
-	ulog_fmt(CONM"R6(%d %d) ", (int)mux, (int)packet_len);
-	ulogmem(packet, packet_len, FALSE);
-	ulog(CRLF);
+	if (u6_diag.printed < U6_TRACE_MAX) {
+		u6_diag.printed++;
+		ulog_fmt(CONM"R6(%d %d) cmd=0x%02x dt=%lu ms"CRLF,
+				(int)mux, (int)packet_len, (unsigned int)packet[4],
+				(unsigned long)HAL_DiffTick(u6_diag.last_query_tick));
+	}
 #endif
 
 	switch (mux) {
@@ -789,9 +900,9 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 			//pd_rcv(UART6_MUX_P1C, packet, packet_len);
 			cm4core_pd_rcv(packet, packet_len);
 			/* packet[1] - адрес источника; индексируем только известные 1/2,
-			   иначе запись уходит за границу mux_pd_rcv_tick[4][3] */
+			   иначе запись уходит за границу u6_pd.rcv_tick[4][3] */
 			if ((packet[1] >= 1) && (packet[1] <= 2)) {
-				mux_pd_rcv_tick[UART6_MUX_P1C][packet[1]] = HAL_GetTick();
+				u6_pd.rcv_tick[UART6_MUX_P1C][packet[1]] = HAL_GetTick();
 			}
 		break;
 		case UART6_MUX_EXT_AMP:
@@ -801,7 +912,7 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 			//pd_rcv(UART6_MUX_P2C, packet, packet_len);
 			cm4core_pd_rcv(packet, packet_len);
 			if ((packet[1] >= 1) && (packet[1] <= 2)) {
-				mux_pd_rcv_tick[UART6_MUX_P2C][packet[1]] = HAL_GetTick();
+				u6_pd.rcv_tick[UART6_MUX_P2C][packet[1]] = HAL_GetTick();
 			}
 		break;
 		case UART6_MUX_TMP:
@@ -812,24 +923,29 @@ void uart6_rcv(uint8_t mux, uint8_t * packet, uint16_t packet_len)
 
 }
 
+/* Команда на перерисовку линий вернулась из CM7 - отмечаем задержку от
+   последнего кадра панели. */
+void uart6_led_paint_mark(void)
+{
+	uint32_t dt;
+
+	if (u6_diag.pd_tick == 0) return;
+
+	dt = HAL_DiffTick(u6_diag.pd_tick);
+
+	u6_diag.led_n++;
+	u6_diag.led_sum += dt;
+	if (dt > u6_diag.led_max) u6_diag.led_max = dt;
+}
+
 void uart6_transmit_to_pd_nomux(uint8_t * packet, uint16_t packet_len)
 {
-	uint32_t diff1, diff2;
-	uart6_mux_t mux;
-	uint8_t addr;
-
 	if (!packet || !packet_len) return;
 
-	/* packet[0] - адрес получателя; широковещательный (0xFF) и прочие
-	   значения не должны попадать в индекс mux_pd_rcv_tick[4][3]. */
-	addr = packet[0];
-	if ((addr < 1) || (addr > 2)) addr = 1;
-
-	diff1 = HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P1C][addr]);
-	diff2 = HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P2C][addr]);
-
-	mux = (diff2 < diff1 ? UART6_MUX_P2C : UART6_MUX_P1C);
-	uart6_transmit(mux, packet, packet_len);
+	/* Отвечаем в канал текущего слота: ветка линии должна быть той же, через
+	   которую идёт обмен с панелью. Выбор «по свежести приёма» больше не
+	   нужен - линия одна, а расписание задаёт u6_pd.cur_ch. */
+	uart6_transmit(u6_pd.cur_ch, packet, packet_len);
 }
 
 /* Разобрать один принятый кадр из статической очереди. */
@@ -855,51 +971,62 @@ void uart6_task_rx(void)
 
 void pd_asnd_query(void)
 {
-	BOOL t1, t2;
+	uint8_t i, n, ch_idx, addr_idx, a;
+	uint32_t d1, d2, lost_ms;
+	uint8_t lost;
 
+	/* Список адресов из настройки: пока не больше двух ПД. */
+	n = 0;
 	switch (setting.pd_count) {
-		case 0: return;
-		case 1: //ПД1
-			pd_send_addr = 1;
-			mux_pd_snd_query = (mux_pd_snd_query == UART6_MUX_P1C ? UART6_MUX_P2C : UART6_MUX_P1C);
-		break;
-		case 2: //ПД2
-			pd_send_addr = 2;
-			mux_pd_snd_query = (mux_pd_snd_query == UART6_MUX_P1C ? UART6_MUX_P2C : UART6_MUX_P1C);
-		break;
-		case 3: //ПД1 и ПД2
-			if (pd_send_addr == 2) {
-				pd_send_addr = 1;
-				mux_pd_snd_query = (mux_pd_snd_query == UART6_MUX_P1C ? UART6_MUX_P2C : UART6_MUX_P1C);
-			}
-			else {
-				pd_send_addr = 2;
-				//mux_pd_snd_query = (mux_pd_snd_query == UART6_MUX_P1C ? UART6_MUX_P2C : UART6_MUX_P1C);
-			}
+		case 1: u6_pd.addrs[0] = 1; n = 1; break;			//только ПД1
+		case 2: u6_pd.addrs[0] = 2; n = 1; break;			//только ПД2
+		case 3: u6_pd.addrs[0] = 1; u6_pd.addrs[1] = 2; n = 2; break;	//ПД1 и ПД2
+		default: n = 0; break;								//ПД нет
+	}
+	u6_pd.n = n;
 
-		break;
+	if (n == 0) {
+		u6_pd.slot = 0;
+		return;
 	}
 
+	/* Настройка могла измениться - держим слот в пределах цикла. */
+	if (u6_pd.slot >= (uint16_t)(2U * n)) u6_pd.slot = 0;
 
-	t1 = (HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P1C][pd_send_addr]) > 80000);
-	t2 = (HAL_DiffTick(mux_pd_rcv_tick[UART6_MUX_P2C][pd_send_addr]) > 80000);
+	ch_idx = (uint8_t)(u6_pd.slot / n);			/* 0 - P1C, 1 - P2C */
+	addr_idx = (uint8_t)(u6_pd.slot % n);
 
+	u6_pd.cur_ch = (ch_idx == 0U ? UART6_MUX_P1C : UART6_MUX_P2C);
+	u6_pd.send_addr = u6_pd.addrs[addr_idx];
 
-	if (t1 && t2) {
-		fault_set(FAULT_PD_CON_1 + (pd_send_addr - 1));
-		fault_set(FAULT_PD_RING);
-	}
-	else if (t1 && !t2) {
-		fault_set(FAULT_PD_RING);
-	}
-	else if (!t1 && t2) {
-		fault_set(FAULT_PD_RING);
-	}
-	else {
-		fault_unset(FAULT_PD_RING);
+	/* Связь: адрес потерян, если не слышен ни на одном канале дольше трёх
+	   полных циклов опроса. */
+	lost_ms = 3U * 2U * n * U6_PD_SLOT_MS;
+	lost = 0;
+
+	for (i = 0; i < n; i++) {
+		a = u6_pd.addrs[i];
+		d1 = HAL_DiffTick(u6_pd.rcv_tick[UART6_MUX_P1C][a]);
+		d2 = HAL_DiffTick(u6_pd.rcv_tick[UART6_MUX_P2C][a]);
+
+		if ((d1 > lost_ms) && (d2 > lost_ms)) {
+			fault_set(FAULT_PD_CON_1 + (a - 1));
+			lost++;
+		}
+		else {
+			fault_unset(FAULT_PD_CON_1 + (a - 1));
+		}
 	}
 
-	uart6_transmit_piv(mux_pd_snd_query, pd_send_addr, setting.uart_local_addr, PD_CMD_QUERY, NULL, 0);
+	if (lost >= n) fault_set(FAULT_PD_RING);	/* молчат все активные адреса */
+	else fault_unset(FAULT_PD_RING);
+
+	u6_diag.last_query_tick = HAL_GetTick();
+	uart6_transmit_piv(u6_pd.cur_ch, u6_pd.send_addr, setting.uart_local_addr, PD_CMD_QUERY, NULL, 0);
+
+	/* Следующий слот. */
+	u6_pd.slot++;
+	if (u6_pd.slot >= (uint16_t)(2U * n)) u6_pd.slot = 0;
 }
 
 //раз в 50 мс
@@ -907,17 +1034,17 @@ void uart6_task_tx(void)
 {
 
 
-	if (uart6_tick < 80) uart6_tick++;
+	if (u6_task.tick < 80) u6_task.tick++;
 	else {
-		uart6_tick = 0;
+		u6_task.tick = 0;
 		return;
 	}
 
-	if (uart6_tick == 80) { //4 сек
+	if (u6_task.tick == 80) { //4 сек
 		u6_print_stat();
 		um_snd_query();
 	}
-	else if ((uart6_tick & 0x07) == 0x07) { //400 млс
+	else if ((u6_task.tick & 0x07) == 0x07) { //400 млс
 		pd_asnd_query();
 	}
 

@@ -49,6 +49,7 @@ void uart6_rx_watchdog(void);
 /* Диагностика транспорта USART6: вызывать первой строкой главного цикла.
    Считает время итераций цикла (DWT->CYCCNT) и печатает метрики в U6 cnt. */
 void uart6_loop_probe(void);
+void uart6_led_paint_mark(void);
 
 void HAL_UART6_RxEventCallback(uint16_t Size);
 void HAL_UART6_TxCpltCallback(void);

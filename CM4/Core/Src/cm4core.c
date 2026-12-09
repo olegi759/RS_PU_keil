@@ -297,6 +297,7 @@ void cm4core_rcv_from_CM7(uint8_t * packet, uint16_t packet_len)
 		break;
 
 		case CORE_CMD_MKI_PAINT_LED_FROM_LINES:
+			uart6_led_paint_mark();
 			uival = 0;
 			memcpy(&uival, &packet[1], sizeof(uival));
 			if (pu_option != PU_OPTION_NONE) {
