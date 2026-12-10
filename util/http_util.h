@@ -3,13 +3,12 @@
 
 #include <string.h>
 #include "def_util.h"
+#include "cm4_cm7_loging.h"		/* HTTP_SERVER_DEBUG и остальные флаги */
 
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define HTTP_SERVER_DEBUG	1
 
 extern char * http_server;
 
@@ -129,7 +128,7 @@ const char *  http_type_to_uri_type(size_t type);
 const char *  http_find_uri_type(char * buf);
 
 
-#ifdef HTTP_SERVER_DEBUG
+#if HTTP_SERVER_DEBUG
 //NEED
 void httpserver_on_request_data(size_t request, char * path, int path_len);
 #endif

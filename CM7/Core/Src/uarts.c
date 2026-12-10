@@ -29,8 +29,7 @@
 
 //RS1 СЌС‚Рѕ UART4
 
-#define DEBUG_UART4_UART7	0
-#define DEBUG_UART4_UART7_ONLY		  0x00// PU_CMD_CHANGE_MODE//PD_CMD_PING//PD_CMD_SPISOK_PU
+/* DEBUG_UART4_UART7 и DEBUG_UART4_UART7_ONLY - в Common/cm4_cm7_loging.h */
 
 
 //РІСЂРµРјСЏ РїСЂРёРЅСЏС‚РёРµ РїР°РєРµС‚Р° РїРѕ РєРѕР»СЊС†Сѓ
@@ -202,17 +201,17 @@ void uarts_transmit_it_by_param(const huart_param_t * huart_param, uint8_t * pac
 	//	rcv_ring_tick[huart_param->number] = HAL_GetTickNoZero();
 	//}
 
-#ifdef DEBUG_UART4_UART7
+#if DEBUG_UART4_UART7
 
 	if ((huart_param->number == 4) || (huart_param->number == 7)) {
 
-#ifdef DEBUG_UART4_UART7_ONLY
+#if DEBUG_UART4_UART7_ONLY
 		if (packet[4] == DEBUG_UART4_UART7_ONLY) {
 #endif
 			ulog_fmt(CONM"t4_7(%d %d) "CRLF, huart_param->number,  packet_len);
 			ulogmem(packet, packet_len, FALSE);
 			ulog(CRLF);
-#ifdef DEBUG_UART4_UART7_ONLY
+#if DEBUG_UART4_UART7_ONLY
 		}
 #endif
 	}
@@ -557,15 +556,15 @@ void uart4_uart7_rcv(uint8_t huart_number, uint8_t * packet, uint16_t packet_len
 
 	uint16_t rx_id;
 
-	#ifdef DEBUG_UART4_UART7
+	#if DEBUG_UART4_UART7
 
-#ifdef DEBUG_UART4_UART7_ONLY
+#if DEBUG_UART4_UART7_ONLY
 	if (packet[4] == DEBUG_UART4_UART7_ONLY) {
 #endif
 	ulog_fmt("r4_7(%d %d) "CRLF, huart_number,  packet_len);
 	ulogmem(packet, packet_len, FALSE);
 	ulog(CRLF);
-#ifdef DEBUG_UART4_UART7_ONLY
+#if DEBUG_UART4_UART7_ONLY
 }
 #endif
 

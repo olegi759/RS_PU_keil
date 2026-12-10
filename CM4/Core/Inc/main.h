@@ -32,6 +32,7 @@ extern "C" {
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "def_util.h"
+#include "cm4_cm7_loging.h"		/* все уровни и флаги логирования */
 #define BASE_CM4_FREQUENCY	240000000
 /* USER CODE END Includes */
 

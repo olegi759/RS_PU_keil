@@ -102,7 +102,7 @@ void rubetec_task(void)
 
         //uint8_t sn = rub_reqs[j].sock_num;
         rub_reqs_mask &= ~(1u << j);            /* запрос протух — слот освобождаем */
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
         ulog("ERROR: rubetec answer Timeout\r\n");
 #endif
 
@@ -248,7 +248,7 @@ void rubetec_send_pu_states(uint32_t req_id,
     json_write_object_end(&w);
 
     if (!json_writer_ok(&w)) {
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
         ulog("ERROR: answer_buf overflow\r\n");
 #endif
         make_json_err(rub_reqs[req_indx].req_slice, "internal error", "answer_buf overflow");
@@ -534,7 +534,7 @@ uint32_t convert_id_json(JsonSlice slice)
 // Успешный ответ: поля запроса + "status":"accepted"
 static void make_json_accept(JsonSlice request)
 {
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
     ulog_fmt("ACCEPT: req.len=%u req.first=0x%02X req.data=%p answer_buf=%p\r\n",
            (unsigned)request.len,
            request.len ? (unsigned char)request.data[0] : 0,
@@ -568,7 +568,7 @@ static void make_json_err(JsonSlice request, const char *error, const char *err_
 }
 
 static void send_answer(uint8_t sock){
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
     ulog(answer_buf);
 #endif
     ws_send_data(sock, (uint8_t*)answer_buf, strlen(answer_buf), 0x01);

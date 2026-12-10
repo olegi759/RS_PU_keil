@@ -4,6 +4,7 @@
 #include "socket.h"
 #include "ws_crypto.h"
 #include "ws_server.h"
+#include "cm4_cm7_loging.h"		/* RUBETEC_LOG */
 #include "stm_util.h"
 //#include "ulog.h"
 
@@ -78,7 +79,7 @@ static void ws_force_reinit(uint8_t sock_num) {
 
 void ws_server_init(uint8_t ws_sock, uint16_t port, uint8_t ctx_idx) {
     if (ctx_idx >= WS_CTX_COUNT){
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
         ulog_fmt("WS: interface number WS( %d)\r\n", ctx_idx);
 #endif
         return;
@@ -88,11 +89,11 @@ void ws_server_init(uint8_t ws_sock, uint16_t port, uint8_t ctx_idx) {
         ws_port_map[ws_sock] = port;   
         memset(&ws_ctx[ctx_idx], 0, sizeof(ws_ctx_t));
         listen(ws_sock);
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
         ulog_fmt("WS: listening on port %d (sock %d, ctx %d)\r\n", port, ws_sock, ctx_idx);
 #endif
     } else {
-        #ifdef RUBETEC_LOG
+        #if RUBETEC_LOG
         ulog_fmt("WS: use port %d (sock %d, ctx %d) - ERROR \r\n", port, ws_sock, ctx_idx);
 #endif
     }
@@ -144,7 +145,7 @@ void ws_send_data(uint8_t sock_num, uint8_t *data, uint32_t len, uint8_t opcode)
         uint32_t timeout = 1000;
         while (getSn_TX_FSR(sock_num) < (header_len + chunk)) {
             if (--timeout == 0) {
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
                 ulog("WS: TX timeout, connection might be lost\r\n");
 #endif
                 return;
@@ -216,7 +217,7 @@ static void ws_parse_frames_impl(uint8_t sock_num, uint8_t *data, uint16_t len, 
                     } else if (ctx->opcode == 0xA) {
                         ctx->got_pong = 1;
                     } else if (ctx->opcode == 0x8) {
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
                         ulog("WS: Close received\r\n");
 #endif
                         uint8_t close_frame[2] = {0x88, 0x00};
@@ -256,7 +257,7 @@ static void ws_parse_frames_impl(uint8_t sock_num, uint8_t *data, uint16_t len, 
                     } else if (ctx->opcode == 0xA) {
                         ctx->got_pong = 1;
                     } else if (ctx->opcode == 0x8) {
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
                         ulog("WS: Close received\r\n");
 #endif
                         uint8_t close_frame[2] = {0x88, 0x00};
@@ -305,7 +306,7 @@ void ws_server_poll(uint8_t sock_num, ws_data_handler handler) {
         case SOCK_ESTABLISHED:
             if (getSn_IR(sock_num) & Sn_IR_CON) {
                 setSn_IR(sock_num, Sn_IR_CON);
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
                 ulog_fmt("WS: Client connected on sock %d\r\n", sock_num);
 #endif
             }
@@ -333,7 +334,7 @@ void ws_server_poll(uint8_t sock_num, ws_data_handler handler) {
                                         i++;
                                     }
                                     if (i != 24) {
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
                                         ulog("WS: Invalid Sec-WebSocket-Key length!\r\n");
 #endif
                                         sprintf((char*)ws_tx_buf, "HTTP/1.1 400 Bad Request\r\n\r\n");
@@ -356,7 +357,7 @@ void ws_server_poll(uint8_t sock_num, ws_data_handler handler) {
                                         "Sec-WebSocket-Accept: %s\r\n\r\n", accept_key);
 
                                     send(sock_num, ws_tx_buf, strlen((char*)ws_tx_buf));
-#ifdef RUBETEC_LOG
+#if RUBETEC_LOG
                                     ulog_fmt("WS: Handshake complete on sock %d!\r\n", sock_num);
 #endif
                                     ctx->handshake_done = 1;

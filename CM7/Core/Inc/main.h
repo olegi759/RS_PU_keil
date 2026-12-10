@@ -32,6 +32,7 @@ extern "C" {
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "def_util.h"
+#include "cm4_cm7_loging.h"		/* все уровни и флаги логирования */
 
 #ifndef HAL_SAI_MODULE_ENABLED
 #define HAL_SAI_MODULE_ENABLED	1

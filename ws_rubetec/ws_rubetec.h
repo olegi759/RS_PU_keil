@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "cm4_cm7_loging.h"		/* RUBETEC_LOG и остальные флаги */
+
 //************описание библиотеки web socket с Рубетек
 //
 // 1. проинициализировать web socket: ws_server_init(uint8_t ws_sock), где ws_sock - номер сокета
@@ -15,10 +17,8 @@
 // 4. где-то в коде или в _weak функциях выше, согласно протоколу вызывать rubetec_send_acept или rubetec_send_error или rubetec_send_pu_states
 //    только на успешный ответ команды 4.1.	Запрос состояния  нужно использовать rubetec_send_pu_states
 //    в остальных случаях это либо rubetec_send_acept либо rubetec_send_error
-// 5. отключи логи, закоменти #define RUBETEC_LOG
+// 5. отключи логи: RUBETEC_LOG = 0 в Common/cm4_cm7_loging.h
 //************//
-
-#define RUBETEC_LOG
 
 #define MAX_PU_NUMBER              32
 
